@@ -25,9 +25,10 @@ export const P = {
   // mg: 層の混ざり（mix）で引く量の守り。その層に当たった光の mg 倍より下にしない。
   // sep_cast: [色かぶりの強いコマでの色の分かれ方, そこまで下がり切る「線を超えた分」, 下げた分だけ暗くなるのを焼きで戻す量（log10）]。
   //          sep（1.3）は昼の写真から決めた値で、本物の電球の室内は色の差がもっと小さい。
-  // rot_cast: 色かぶりの強いコマで、赤〜橙の色あいを黄の方へ回す角度（度。shaders.js の finishColor）。色の薄い物（白い皿など）は動かない。
-  //          本物の電球の室内は、木や料理が黄みの茶色（色あい 77 度前後）。回さないと赤紫寄り（53 度）で、唐揚げがピンク、トマトソースが赤紫になる。
-  kc: 0.45, kc_max: 0.2, kc_over: [1.0, 0.7], kc_gate: 0.25, lum_spread: 0.9, zf: 1, mg: 0.8, sep_cast: [1.0, 0.1, 0.1], rot_cast: 20, crange: 0.6, cmax: 1.6,
+  // rot_cast: 色かぶりの強いコマで、暗い所〜中くらいの所の赤茶色を黄の方へ回す（shaders.js の finishColor）。[角度（度）, ここより暗い所は全部回す明るさ, ここより明るい所は回さない明るさ]（明るさは Oklab の L）。
+  //          色かぶりの強いコマは、回さないと暗い物ほど赤へ寄る（奥の唐揚げや木が赤紫の茶色になる）。本物の木のカウンターは黄みの茶色（Lab で赤み +16・黄み +33）。
+  //          明るい所は回さない（回すと唐揚げやピザの生地がカーキ色、肌が黄色になる）。赤そのもの（飲み物・服の赤）も回さない（境目は shaders.js の wcast）。
+  kc: 0.45, kc_max: 0.2, kc_over: [1.0, 0.7], kc_gate: 0.25, lum_spread: 0.9, zf: 1, mg: 0.8, sep_cast: [1.0, 0.1, 0.1], rot_cast: [25, 0.55, 0.8], crange: 0.6, cmax: 1.6,
   range: 2.6, s: 1.2729885029297487, e0: -0.1103631455373254, nu: 0.21525091350431153,
   rng_rb: [0.0035504287350343233, 0.4932813362833631], sat: 0.7115008110329925,
   warm: [-0.023125444165213636, -0.010393906437545702], hi_cap: [0.5, 0.65],
@@ -241,5 +242,5 @@ export function frameStats(small, sw, sh, cropToSrc, toRgb, k, aspect, exposure 
   const gain = 1 + (clamp(Q.crange / Math.max(p95 - p5, 1e-3), 1, Q.cmax) - 1) * clamp(-shift / 0.5, 0, 1);
   const warm = [Q.warm[0] / 2 - Q.warm[1] / 2, Q.warm[1], -Q.warm[0] / 2 - Q.warm[1] / 2];
   const print = shift - exposure * Math.log10(2) - (sc ? (sc[2] || 0) * cast : 0);
-  return { flare, gain, offset: [0, 1, 2].map((c) => -print - col[c] + warm[c]), shift, col, key, mean, p5, p95, p99, sep, ov, crot: (Q.rot_cast || 0) * cast };
+  return { flare, gain, offset: [0, 1, 2].map((c) => -print - col[c] + warm[c]), shift, col, key, mean, p5, p95, p99, sep, ov, crot: (Q.rot_cast ? Q.rot_cast[0] : 0) * cast };
 }

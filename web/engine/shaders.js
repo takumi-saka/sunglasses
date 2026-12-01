@@ -590,7 +590,7 @@ uniform float uSat;
 uniform float uSep;       // ネガの上での色の分かれ方の倍率（1 でそのまま）
 uniform int uFinOn;
 uniform float uFin[15];   // 色の仕上げの値（並びは utsurun.js の P.fin の説明）
-uniform float uCastRot;   // 色かぶりの強いコマで、赤〜橙の色あいを黄の方へ回す角度（度。utsurun.js の P.rot_cast）
+uniform vec3 uCastRot;    // 色かぶりの強いコマで、暗い所〜中くらいの所の赤茶色を黄の方へ回す [角度（度）, ここより暗い所は全部回す明るさ, ここより明るい所は回さない明るさ]（utsurun.js の P.rot_cast）
 const float LN10 = 2.302585092994046;
 // Oklab（線形 sRGB との行き来）
 const mat3 OK_M1 = mat3(0.4122214708, 0.2119034982, 0.0883024619, 0.5363325363, 0.6806995451, 0.2817188376, 0.0514459929, 0.1073969566, 0.6299787005);
@@ -614,8 +614,8 @@ vec3 finishColor(vec3 lin) {
   float bright = sst(0.55, 0.8, L), dark = 1.0 - sst(0.3, 0.55, L);
   float wblue = hwin(h, 185.0, 215.0, 255.0, 285.0), wwarm = hwin(h, 25.0, 50.0, 90.0, 115.0), wgreen = hwin(h, 105.0, 125.0, 150.0, 175.0);
   float hh = h > 180.0 ? h - 360.0 : h;
-  float wcast = sst(-40.0, -10.0, hh) * (1.0 - sst(70.0, 110.0, hh));
-  float h2 = radians(h + uFin[9] * wblue * bright + uFin[11] * wwarm * bright + uFin[12] * wwarm * dark + uFin[13] * wgreen + uCastRot * wcast);
+  float wcast = sst(10.0, 35.0, hh) * (1.0 - sst(70.0, 110.0, hh)) * (1.0 - sst(uCastRot.y, uCastRot.z, L));
+  float h2 = radians(h + uFin[9] * wblue * bright + uFin[11] * wwarm * bright + uFin[12] * wwarm * dark + uFin[13] * wgreen + uCastRot.x * wcast);
   float k = uFin[6] * wd + uFin[7] * wm + uFin[8] * wb;
   float C2 = C * k * (1.0 + (uFin[10] - 1.0) * wblue * sst(0.45, 0.75, L)) * (1.0 + (uFin[14] - 1.0) * wgreen);
   vec3 lms = OK_M2I * vec3(L, C2 * cos(h2), C2 * sin(h2));

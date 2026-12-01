@@ -683,7 +683,7 @@ export class Engine {
       uFilm: [F.x0, F.toe, F.dmax, F.xgray], uGrainOn: noise ? 1 : 0,
       uGrain: [sigma, Math.sqrt(gy) / norm, Math.sqrt(Math.max(gz, 0)) / norm], uGrainShape: UT.GRAIN_SHAPE,
       uGain: f.gain, uOffset: f.offset, uRange: [Q.range + Q.rng_rb[0], Q.range, Q.range + Q.rng_rb[1]],
-      uPaper: [Q.s, Q.e0, Q.nu], uSat: Q.sat, uSep: f.sep ?? Q.sep ?? 1, uCastRot: f.crot || 0,
+      uPaper: [Q.s, Q.e0, Q.nu], uSat: Q.sat, uSep: f.sep ?? Q.sep ?? 1, uCastRot: [f.crot || 0, Q.rot_cast ? Q.rot_cast[1] : 2, Q.rot_cast ? Q.rot_cast[2] : 3],
       uFinOn: Q.fin ? 1 : 0, uFin: Q.fin || [0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 0, 1],
     });
     this._release([A, B, noise]);
