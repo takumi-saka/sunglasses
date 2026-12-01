@@ -504,9 +504,12 @@ uniform sampler2D uSrc;
 uniform mat3 uXf;
 uniform mat3 uToRgb;
 uniform float uK;
+uniform float uZf;          // 青い層の床（utsurun.js の P.zf）
 void main() {
   vec3 ap0 = texture(uSrc, (uXf * vec3(vUv, 1.0)).xy).rgb;
-  o = vec4(max(uToRgb * ap0, 0.0) * uK, 1.0);
+  vec3 v = uToRgb * ap0;
+  v.b = max(v.b, uZf * dot(v, vec3(0.01773, 0.10948, 0.87296)));
+  o = vec4(max(v, 0.0) * uK, 1.0);
 }`);
 
 // センサーのノイズを消す（光の量の平方根の上で。ノイズの大きさが明るさによらず、ほぼそろう）。
@@ -572,6 +575,7 @@ uniform vec2 uR2;         // 画面のまん中からの離れ方（角で 1）�
 uniform float uVig;
 uniform vec3 uFlare;
 uniform mat3 uMix;
+uniform float uMg;         // 層の混ざりで引く量の守り（utsurun.js の P.mg）
 uniform vec3 uGamma;
 uniform vec3 uToeD;
 uniform vec4 uFilm;       // x0, toe, dmax, xgray
@@ -586,6 +590,7 @@ uniform float uSat;
 uniform float uSep;       // ネガの上での色の分かれ方の倍率（1 でそのまま）
 uniform int uFinOn;
 uniform float uFin[15];   // 色の仕上げの値（並びは utsurun.js の P.fin の説明）
+uniform float uCastRot;   // 色かぶりの強いコマで、赤〜橙の色あいを黄の方へ回す角度（度。utsurun.js の P.rot_cast）
 const float LN10 = 2.302585092994046;
 // Oklab（線形 sRGB との行き来）
 const mat3 OK_M1 = mat3(0.4122214708, 0.2119034982, 0.0883024619, 0.5363325363, 0.6806995451, 0.2817188376, 0.0514459929, 0.1073969566, 0.6299787005);
@@ -608,7 +613,9 @@ vec3 finishColor(vec3 lin) {
   if (h < 0.0) h += 360.0;
   float bright = sst(0.55, 0.8, L), dark = 1.0 - sst(0.3, 0.55, L);
   float wblue = hwin(h, 185.0, 215.0, 255.0, 285.0), wwarm = hwin(h, 25.0, 50.0, 90.0, 115.0), wgreen = hwin(h, 105.0, 125.0, 150.0, 175.0);
-  float h2 = radians(h + uFin[9] * wblue * bright + uFin[11] * wwarm * bright + uFin[12] * wwarm * dark + uFin[13] * wgreen);
+  float hh = h > 180.0 ? h - 360.0 : h;
+  float wcast = sst(-40.0, -10.0, hh) * (1.0 - sst(70.0, 110.0, hh));
+  float h2 = radians(h + uFin[9] * wblue * bright + uFin[11] * wwarm * bright + uFin[12] * wwarm * dark + uFin[13] * wgreen + uCastRot * wcast);
   float k = uFin[6] * wd + uFin[7] * wm + uFin[8] * wb;
   float C2 = C * k * (1.0 + (uFin[10] - 1.0) * wblue * sst(0.45, 0.75, L)) * (1.0 + (uFin[14] - 1.0) * wgreen);
   vec3 lms = OK_M2I * vec3(L, C2 * cos(h2), C2 * sin(h2));
@@ -621,7 +628,7 @@ void main() {
   float v = 1.0 + uVig * r2;
   H = H / (v * v) + uFlare;
   // ネガの濃さ（素の濃さより上の分）
-  vec3 x = log(max(uMix * H, 3.98e-6)) / LN10 + uFilm.w;
+  vec3 x = log(max(max(uMix * H, uMg * H), 3.98e-6)) / LN10 + uFilm.w;
   vec3 t = (x - uFilm.x - uToeD) / uFilm.y;
   vec3 d = uGamma * uFilm.y * (max(t, 0.0) + log(1.0 + exp(-abs(t) * LN10)) / LN10);
   d = d / pow(1.0 + pow(d / uFilm.z, vec3(3.0)), vec3(1.0 / 3.0));

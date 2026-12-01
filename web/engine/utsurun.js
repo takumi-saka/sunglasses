@@ -17,7 +17,17 @@ export const P = {
   mix: 0.033778077048339177, gb: 0.04, rg: 0.0, bg: 0.0, sharp: 0.5,
   grain: 2.35, grain_rho: 0.5, toe_d: [-0.04151081452044375, -0.08614265828803996],
   wm: 0.5, hi_off: 0.45, kd: 0.9, lift_max: 0.8744212962962958, dark_max: 1.2, bias: -0.0004220561119493123,
-  kc: 0.45, kc_max: 0.2, crange: 0.6, cmax: 1.6,
+  // 色かぶりの強いコマ（電球の室内など）の扱い（2026-12-01。本物のフラッシュなし・暖色の室内 19 枚と、281 枚の確かめで決めた）
+  // kc_over: 色の片寄りが線（kc_max / kc）を超えた分を直す強さ [多すぎる色を引く, 足りない色を足す]。
+  // kc_gate: 赤（青）が多すぎる分は、緑と反対側の色の差がこの値より大きい時だけ直す。
+  //          電球の光は緑が中間で青が大きく足りない。赤い物が大きく写っただけのコマは緑と青が同じくらい少ないので、直さない。
+  // zf: 青い層の床。sRGB の青は橙の光でマイナスに振れるが、フィルムの層にマイナスはないので、目の感度（XYZ の Z）で見た量の zf 倍より下にしない。
+  // mg: 層の混ざり（mix）で引く量の守り。その層に当たった光の mg 倍より下にしない。
+  // sep_cast: [色かぶりの強いコマでの色の分かれ方, そこまで下がり切る「線を超えた分」, 下げた分だけ暗くなるのを焼きで戻す量（log10）]。
+  //          sep（1.3）は昼の写真から決めた値で、本物の電球の室内は色の差がもっと小さい。
+  // rot_cast: 色かぶりの強いコマで、赤〜橙の色あいを黄の方へ回す角度（度。shaders.js の finishColor）。色の薄い物（白い皿など）は動かない。
+  //          本物の電球の室内は、木や料理が黄みの茶色（色あい 77 度前後）。回さないと赤紫寄り（53 度）で、唐揚げがピンク、トマトソースが赤紫になる。
+  kc: 0.45, kc_max: 0.2, kc_over: [1.0, 0.7], kc_gate: 0.25, lum_spread: 0.9, zf: 1, mg: 0.8, sep_cast: [1.0, 0.1, 0.1], rot_cast: 20, crange: 0.6, cmax: 1.6,
   range: 2.6, s: 1.2729885029297487, e0: -0.1103631455373254, nu: 0.21525091350431153,
   rng_rb: [0.0035504287350343233, 0.4932813362833631], sat: 0.7115008110329925,
   warm: [-0.023125444165213636, -0.010393906437545702], hi_cap: [0.5, 0.65],
@@ -172,6 +182,7 @@ export function frameStats(small, sw, sh, cropToSrc, toRgb, k, aspect, exposure 
       const at = (x, y, c) => small[(y * sw + x) * 3 + c];
       const ap0 = [0, 1, 2].map((c) => (at(xa, ya, c) * (1 - fx) + at(xb, ya, c) * fx) * (1 - fy) + (at(xa, yb, c) * (1 - fx) + at(xb, yb, c) * fx) * fy);
       const rgb = mul3(toRgb, ap0[0], ap0[1], ap0[2]);
+      if (Q.zf) rgb[2] = Math.max(rgb[2], Q.zf * (0.01773 * rgb[0] + 0.10948 * rgb[1] + 0.87296 * rgb[2]));
       const r2 = ((u - 0.5) * (u - 0.5) * aspect * aspect + (v - 0.5) * (v - 0.5)) / r2den;
       const f = kk / Math.pow(1 + Q.vig * r2, 2);
       for (let c = 0; c < 3; c++) {
@@ -188,12 +199,14 @@ export function frameStats(small, sw, sh, cropToSrc, toRgb, k, aspect, exposure 
   for (let j = 0; j < GH; j++) {
     for (let i = 0; i < GW; i++) {
       const p = j * GW + i, h = [H[p * 3] + flare[0], H[p * 3 + 1] + flare[1], H[p * 3 + 2] + flare[2]];
-      const d = density(mul3(M, h[0], h[1], h[2]), Q);
+      const mh = mul3(M, h[0], h[1], h[2]);
+      if (Q.mg) for (let c = 0; c < 3; c++) mh[c] = Math.max(mh[c], Q.mg * h[c]);
+      const d = density(mh, Q);
+      const e3 = [0, 1, 2].map((c) => d[c] / FILM.gamma[c] + FILM.x0 + td[c] - FILM.xgray), top = Math.max(e3[0], e3[1], e3[2]) - (Q.lum_spread ?? Infinity);
       let l = 0;
       for (let c = 0; c < 3; c++) {
-        const e = d[c] / FILM.gamma[c] + FILM.x0 + td[c] - FILM.xgray;
-        chan[c] += e;
-        l += e / 3;
+        chan[c] += e3[c];
+        l += Math.max(e3[c], top) / 3;
       }
       lum[p] = l;
       const wt = Math.exp(-(Math.pow((i - GW / 2) / (GW / 2), 2) + Math.pow((j - GH / 2) / (GH / 2), 2)) * 0.8); // まん中を重く見る
@@ -215,10 +228,18 @@ export function frameStats(small, sw, sh, cropToSrc, toRgb, k, aspect, exposure 
     shift = Math.max(shift, p99 - cap);
   }
   const all = (chan[0] + chan[1] + chan[2]) / 3 / n;
-  const col = chan.map((s) => clamp(Q.kc * (s / n - all), -Q.kc_max, Q.kc_max));
+  const dv = chan.map((s) => s / n - all), lim = Q.kc_max / Q.kc, ko = Q.kc_over || [0, 0];
+  let ov = 0;
+  const col = dv.map((d, c) => {
+    let over = Math.max(Math.abs(d) - lim, 0);
+    if (d > 0 && c !== 1 && Q.kc_gate != null) over = Math.min(over, Math.max(Math.abs(dv[1] - dv[2 - c]) - Q.kc_gate, 0));
+    ov = Math.max(ov, over);
+    return clamp(Q.kc * d, -Q.kc_max, Q.kc_max) + (d > 0 ? ko[0] : -ko[1]) * over;
+  });
+  const sc = Q.sep_cast, cast = sc ? clamp(ov / sc[1], 0, 1) : 0, sep = sc ? Q.sep - (Q.sep - sc[0]) * cast : Q.sep;
   // 薄いネガ（暗いコマ）は、フィルムの素の濃さを黒の床にして、明暗を引き伸ばす
   const gain = 1 + (clamp(Q.crange / Math.max(p95 - p5, 1e-3), 1, Q.cmax) - 1) * clamp(-shift / 0.5, 0, 1);
   const warm = [Q.warm[0] / 2 - Q.warm[1] / 2, Q.warm[1], -Q.warm[0] / 2 - Q.warm[1] / 2];
-  const print = shift - exposure * Math.log10(2);
-  return { flare, gain, offset: [0, 1, 2].map((c) => -print - col[c] + warm[c]), shift, col, key, mean, p5, p95, p99 };
+  const print = shift - exposure * Math.log10(2) - (sc ? (sc[2] || 0) * cast : 0);
+  return { flare, gain, offset: [0, 1, 2].map((c) => -print - col[c] + warm[c]), shift, col, key, mean, p5, p95, p99, sep, ov, crot: (Q.rot_cast || 0) * cast };
 }

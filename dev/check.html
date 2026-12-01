@@ -55,7 +55,7 @@
       cv.width = r.width;
       cv.height = r.height;
       cv.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(r.pixels.buffer), r.width, r.height), 0, 0);
-      const u = e.utsCache && m.core === UT.UTSURUN_CORE ? { k: e.utsCache.k, lifted: e.utsCache.lifted, nr: e.utsCache.nr, nrSigma: e.utsCache.nrSigma, shift: e.utsCache.shift, gain: e.utsCache.gain, col: e.utsCache.col, key: e.utsCache.key, flare: e.utsCache.flare } : undefined;
+      const u = e.utsCache && m.core === UT.UTSURUN_CORE ? { k: e.utsCache.k, lifted: e.utsCache.lifted, nr: e.utsCache.nr, nrSigma: e.utsCache.nrSigma, shift: e.utsCache.shift, sep: e.utsCache.sep, ov: e.utsCache.ov, gain: e.utsCache.gain, col: e.utsCache.col, key: e.utsCache.key, flare: e.utsCache.flare } : undefined;
       out.results.push({ ...m, uts: u, ev: e.autoEv(m.core), evNeutral: e.autoEv("neutral"), ms, png: cv.toDataURL("image/png") });
     }
     return out;
