@@ -282,10 +282,8 @@ body:has(#library:not([hidden])) .toast { bottom: calc(118px + env(safe-area-ins
 html.is-camera, html.is-camera body { background: transparent; }
 .cam { background: transparent; }
 .cam > * { position: relative; z-index: 1; }
-/* 地: カメラの小さな画を大きく引きのばし、ぼかして暗くする。写真の所は、角の丸い窓を開ける（窓の形は camera.js の placeHole が入れる） */
-.cam > .cam-amb { position: fixed; inset: 0; z-index: 0; overflow: hidden; background: #0c0c0c; pointer-events: none; }
-.cam-amb canvas { position: absolute; left: -70px; top: -70px; width: calc(100% + 140px); height: calc(100% + 140px); object-fit: cover; filter: blur(46px) brightness(.44) saturate(1.15); opacity: 0; transition: opacity .6s; }
-.cam-amb.is-on canvas { opacity: 1; }
+/* 地: ルックごとに決まった色を敷く（色は camera.js の THEME）。写真の所は、角の丸い窓を開ける（窓の形は camera.js の placeHole が入れる） */
+.cam > .cam-amb { position: fixed; inset: 0; z-index: 0; overflow: hidden; background: #161616; pointer-events: none; transition: background-color .5s ease; }
 .cam-amb::after { content: ""; position: absolute; inset: 0; background: linear-gradient(rgba(0,0,0,.12), rgba(0,0,0,.36)); }
 
 /* 上の行: 戻る／ルックの名前（たたくと一覧）／フラッシュとタイマー */

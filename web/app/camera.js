@@ -14,6 +14,9 @@
 import * as C from "../engine/color.js";
 import { defaultParams, lookParams, sunCoreOf, SOLO_CORES, SUN_CORES } from "../engine/engine.js";
 import * as UT from "../engine/utsurun.js";
+
+// 撮る画面の地の色（枠の外）。ルックの持ち味に合わせた、暗くて落ち着いた色。白い字が読める暗さにそろえてある
+const THEME = { cinema: "#22201a", aftersun3: "#321d18", deepblue: "#14213a", aqua: "#0f2b2c", warm: "#30260f", film: "#15291c", none: "#161616" };
 import * as bridge from "./bridge.js";
 import { pref, setEdit } from "./store.js";
 import { h, ring, sheet, toast } from "./ui.js";
@@ -131,7 +134,7 @@ export class Camera {
     this.els = {
       frame: $("cam-frame"), grid: $("cam-grid"), level: $("cam-level"), ring: $("cam-ring"), badge: $("cam-badge"),
       count: $("cam-count"), readout: $("cam-readout"), hist: $("cam-hist"), thumb: $("cam-thumb"), shutter: $("cam-shutter"), shutterCore: $("cam-shutter-core"),
-      coreBtn: $("cam-core"), looks: $("cam-looks"), sets: $("cam-sets"), under: $("cam-under"), gear: $("cam-gear"), amb: $("cam-amb"), ambCv: $("cam-amb-cv"),
+      coreBtn: $("cam-core"), looks: $("cam-looks"), sets: $("cam-sets"), under: $("cam-under"), gear: $("cam-gear"), amb: $("cam-amb"),
       ev: $("cam-ev"), pro: $("cam-pro"), lenses: $("cam-lenses"), msg: $("cam-msg"),
     };
     this.els.readout.addEventListener("click", () => this.lensInfo());
@@ -263,7 +266,15 @@ export class Camera {
     return this.cinema ? ["Cinema", n ? "＋ " + n : ""] : [n || "ルックなし", ""];
   }
 
+  // 地の色: ルックごとに決まった色（2026-12-04。カメラの画から作るのはやめた。色がガクガク変わってうるさいため）
+  // 色を足しているときは足した色、Cinema だけなら Cinema、何も入れていなければ墨色
+  paintTheme() {
+    const id = this.film ? "film" : this.sun || (this.cinema ? "cinema" : "none");
+    this.els.amb.style.backgroundColor = THEME[id] || THEME.none;
+  }
+
   renderSettings() {
+    this.paintTheme();
     const s = this.settings, $ = (id) => document.getElementById(id);
     // 上の印: 入れている間だけ麦わら色（タイマーは秒数を添える）
     $("cam-set-flash").classList.toggle("is-on", !!s.flash);
@@ -1124,29 +1135,6 @@ export class Camera {
     this.sendGains();
     const shown = d.look ? Uint8Array.from(atob(d.look), (c) => c.charCodeAt(0)) : raw;
     this.drawHist(shown);
-    this.paintSample(d, raw, shown);
-  }
-
-  // 小さな画を、画面の地（ぼかして暗くする）に使う
-  paintSample(d, raw, shown) {
-    const put = (cv, bytes) => {
-      if (cv.width !== d.w || cv.height !== d.h) [cv.width, cv.height] = [d.w, d.h];
-      // GL の読み出しは下の行から届くので、上下を入れ替える
-      const px = new Uint8ClampedArray(d.w * d.h * 4), row = d.w * 4;
-      for (let y = 0; y < d.h; y++) px.set(bytes.subarray((d.h - 1 - y) * row, (d.h - y) * row), y * row);
-      for (let i = 3; i < px.length; i += 4) px[i] = 255;
-      cv.getContext("2d").putImageData(new ImageData(px, d.w, d.h), 0, 0);
-    };
-    if (raw.length < d.w * d.h * 4) return;
-    // 地は、前の画に半分ずつ重ねて、切り替わりをなだらかにする
-    this.ambTmp = this.ambTmp || document.createElement("canvas");
-    put(this.ambTmp, shown.length >= d.w * d.h * 4 ? shown : raw);
-    const amb = this.els.ambCv, fresh = amb.width !== d.w || amb.height !== d.h || !this.els.amb.classList.contains("is-on");
-    if (fresh) [amb.width, amb.height] = [d.w, d.h];
-    const ac = amb.getContext("2d");
-    ac.globalAlpha = fresh ? 1 : 0.5;
-    ac.drawImage(this.ambTmp, 0, 0);
-    this.els.amb.classList.add("is-on");
   }
 
   // S か ISO の片方だけを手で決めているとき: もう片方を、カメラの自動露出が目指す明るさ（＋露出の輪）に合うよう 1/3 段ずつ動かす
