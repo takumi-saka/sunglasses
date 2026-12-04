@@ -4,6 +4,7 @@
 const VERSION = "__VERSION__";
 const FILES = __FILES__;
 const CACHE = "sg-app-" + VERSION;
+const AI_CACHE = "sg-ai-1"; // ぼけの AI の部品（ai/、あわせて約 42MB）。先読みせず、はじめて使った時に残す。版が変わっても消さない（2026-12-04）
 
 self.addEventListener("install", (e) => {
   // 部品は手元の写し（HTTP のキャッシュ）を使わず、必ずサーバーから取り直す。
@@ -24,7 +25,7 @@ self.addEventListener("fetch", (e) => {
   const u = new URL(e.request.url);
   if (e.request.method !== "GET" || u.origin !== location.origin || u.pathname.includes("/__local/")) return;
   e.respondWith(
-    caches.open(CACHE).then(async (c) => {
+    caches.open(u.pathname.includes("/ai/") ? AI_CACHE : CACHE).then(async (c) => {
       const hit = await c.match(e.request, { ignoreSearch: true });
       if (hit) return hit;
       const res = await fetch(e.request);

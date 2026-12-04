@@ -37,7 +37,7 @@ jobs:
         run: |
           cd web
           V=${GITHUB_SHA::8}
-          FILES=$( (echo "./"; find . -type f ! -name sw.js | sed 's|^\./||' | sort) | jq -R . | jq -s -c .)
+          FILES=$( (echo "./"; find . -type f ! -name sw.js ! -path "./ai/*" | sed 's|^\./||' | sort) | jq -R . | jq -s -c .)
           sed -i "s|__VERSION__|$V|g" sw.js index.html
           sed -i "s|__FILES__|$FILES|" sw.js
       - name: Upload app

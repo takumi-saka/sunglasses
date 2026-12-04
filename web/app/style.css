@@ -112,6 +112,8 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
   background-image: linear-gradient(90deg, transparent calc(33.33% - .5px), rgba(255,255,255,.3) calc(33.33% - .5px), rgba(255,255,255,.3) calc(33.33% + .5px), transparent calc(33.33% + .5px), transparent calc(66.66% - .5px), rgba(255,255,255,.3) calc(66.66% - .5px), rgba(255,255,255,.3) calc(66.66% + .5px), transparent calc(66.66% + .5px)),
     linear-gradient(0deg, transparent calc(33.33% - .5px), rgba(255,255,255,.3) calc(33.33% - .5px), rgba(255,255,255,.3) calc(33.33% + .5px), transparent calc(33.33% + .5px), transparent calc(66.66% - .5px), rgba(255,255,255,.3) calc(66.66% - .5px), rgba(255,255,255,.3) calc(66.66% + .5px), transparent calc(66.66% + .5px)); }
 .ed.is-crop .ed-grid { display: block; }
+.ed-focus { position: absolute; width: 56px; height: 56px; margin: -28px 0 0 -28px; border: 1.5px solid rgba(255,255,255,.9); border-radius: 50%; pointer-events: none; animation: focus-ring .9s ease-out forwards; }
+@keyframes focus-ring { 0% { transform: scale(1.5); opacity: 0; } 25% { transform: scale(1); opacity: 1; } 70% { opacity: 1; } 100% { opacity: 0; } }
 @keyframes blink { 50% { opacity: .25; } }
 .hist { touch-action: none; }
 

@@ -28,6 +28,7 @@ export const KNOBS = {
   grain: { label: L("Grain", "粒子"), min: -100, max: 200 },
   grainSize: { label: L("Grain Size", "粒子のサイズ"), min: -50, max: 50 },
   halation: { label: L("Halation", "ハレーション"), min: -100, max: 200 },
+  bokeh: { label: L("Bokeh", "ぼけ"), min: 0, max: 100 }, // 2026-12-04 レンズのぼけ。写真をたたいた所にピント
   bloom: { label: L("Bloom", "白み"), min: -100, max: 200 },
   soften: { label: L("Soften", "やわらかさ"), min: -100, max: 200 },
   // 2026-11-21 ピクセルアート: ドットの大きさ（0 で無し。大きいほど粗い）と、ゲームの色味（100 が PS1 の画面の実測どおり）
@@ -55,7 +56,7 @@ export const GROUPS = [
   { id: "color", name: L("Color", "カラー"), knobs: ["temp", "tint", "vibrance", "saturation"], bw: true },
   { id: "mix", name: L("Mix", "カラーミキサー") },
   { id: "grade", name: L("Grade", "カラーグレーディング") },
-  { id: "effect", name: L("Effects", "効果"), knobs: ["texture", "clarity", "dehaze", "vignette", "grain", "grainSize", "halation", "bloom", "soften", "pixel", "gameColor", "pixelLine"] },
+  { id: "effect", name: L("Effects", "効果"), knobs: ["bokeh", "texture", "clarity", "dehaze", "vignette", "grain", "grainSize", "halation", "bloom", "soften", "pixel", "gameColor", "pixelLine"] },
   { id: "detail", name: L("Detail", "ディテール"), knobs: ["sharpen", "noise", "colorNoise"] },
   { id: "crop", name: L("Crop", "切り抜き") },
 ];

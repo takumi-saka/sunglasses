@@ -664,3 +664,132 @@ void main() {
   vec3 c = texture(uRgb, vUv).rgb;
   o = vec4(clamp(c + uAmt * (c - texture(uBlur, vUv).rgb), 0.0, 1.0), 1.0);
 }`);
+
+// ---------- レンズのぼけ（2026-12-04）----------
+// 距離の地図（AI が読んだ、近いほど大きい 0〜1 の値）から、画素ごとのぼけの半径を決め、光の量の画をぼかす。
+// 元の画より小さい画（長い辺 1536）で作っておき、現像の前に、くっきりした元の画と混ぜる（FS_BOKEH_MIX）。
+
+// 1) ぼかす前の画: 色は、白く飛ぶほど明るい点を持ち上げた光の量（ぼかしたあとで戻す。光の玉が沈まないように）。
+//    a は、ぼけの半径（この画の画素の数。正 = ピントより奥、負 = 手前）。
+//    距離の地図は粗い（長い辺 518）ので、明るさの近い所どうしを寄せて、物のふちに合わせる
+export const FS_BOKEH_PRE = fs(`
+uniform sampler2D uSrc;
+uniform sampler2D uDepth;
+uniform vec2 uDpx;
+uniform float uLodD;
+uniform float uGain;
+uniform float uFocus;
+uniform float uK;
+uniform float uDead;
+uniform float uMaxR;
+const vec3 WL = vec3(0.3, 0.6, 0.1);
+void main() {
+  vec3 c = max(texture(uSrc, vUv).rgb, 0.0) * uGain;
+  float lc = log2(dot(textureLod(uSrc, vUv, max(uLodD - 2.0, 0.0)).rgb, WL) * uGain + 0.02);
+  float acc = 0.0, ws = 0.0;
+  for (int j = -2; j <= 2; j++) for (int i = -2; i <= 2; i++) {
+    vec2 q = vUv + vec2(float(i), float(j)) * uDpx;
+    float lg = log2(dot(textureLod(uSrc, q, uLodD).rgb, WL) * uGain + 0.02);
+    float w = exp(-float(i * i + j * j) / 3.0) * exp(-(lc - lg) * (lc - lg) / 0.5) + 1e-4;
+    acc += texture(uDepth, q).r * w;
+    ws += w;
+  }
+  float d = uFocus - acc / ws;
+  float r = clamp(sign(d) * max(abs(d) - uDead, 0.0) * uK, -uMaxR, uMaxR);
+  float m = clamp(max(c.r, max(c.g, c.b)), 0.0, 1.0);
+  o = vec4(c / (1.0 - 0.8 * m), r);
+}`);
+
+// 2) 8×8 のますごとに、手前のぼけの半径のいちばん大きい値（手前の物は、ピントの合った所にもにじみ出すので、その届く範囲を知るため）
+export const FS_BOKEH_TILE = fs(`
+uniform sampler2D uPre;
+void main() {
+  ivec2 t = ivec2(gl_FragCoord.xy) * 8, lim = textureSize(uPre, 0) - 1;
+  float r = 0.0;
+  for (int j = 0; j < 8; j++) for (int i = 0; i < 8; i++) r = max(r, -texelFetch(uPre, min(t + ivec2(i, j), lim), 0).a);
+  o = vec4(r, 0.0, 0.0, 1.0);
+}`);
+
+// 3) ますの値を、届く範囲まで広げる
+export const FS_BOKEH_DILATE = fs(`
+uniform sampler2D uTile;
+void main() {
+  ivec2 t = ivec2(gl_FragCoord.xy), lim = textureSize(uTile, 0) - 1;
+  float r = 0.0;
+  for (int j = -7; j <= 7; j++) for (int i = -7; i <= 7; i++) {
+    float v = texelFetch(uTile, clamp(t + ivec2(i, j), ivec2(0), lim), 0).r;
+    if (v + 12.0 >= length(vec2(float(i), float(j))) * 8.0) r = max(r, v);
+  }
+  o = vec4(r, 0.0, 0.0, 1.0);
+}`);
+
+// 4) ぼかす。まわりの点（ひまわりの種の並び）を回り、その点のぼけの円がここまで届いていれば足す。
+//    奥のぼけは、ふちが少し明るい輪。手前のぼけは、ふちがやわらかい。画の端では円がレモン形に欠ける。色のふち（奥は緑、手前は赤紫）もわずかに付く。
+//    ここより手前の点は「上にかぶさる物」として重ね、ここより奥の点は、ここの半径より広げない（奥の物が、手前のくっきりした物ににじまない）。
+//    出すのは「ぼけた分」: rgb = ぼけた色 × 重み、a = 重み。くっきりした元の画 ×（1 − a）に足すと仕上がる
+export const FS_BOKEH = fs(`
+uniform sampler2D uPre;
+uniform sampler2D uTile;
+uniform vec2 uPx;
+uniform float uGain;
+uniform float uCat;
+const int NMAX = 200;
+const float GA = 2.399963229728653;
+vec3 unboost(vec3 c) { return c / (1.0 + 0.8 * max(c.r, max(c.g, c.b))); }
+void main() {
+  vec4 c = textureLod(uPre, vUv, 0.0);
+  float s0 = c.a, r0 = abs(s0);
+  float R = max(r0, texture(uTile, vUv).r);
+  if (R < 0.3) { o = vec4(0.0); return; }
+  float n = clamp(PI * R * R * 0.9, 8.0, float(NMAX));
+  float lod = clamp(log2(R * sqrt(PI / n) / 1.3), 0.0, 3.0);
+  float area = R * R / n;
+  vec2 hv = (vUv - 0.5) * 2.0 * uCat;
+  float wc = 1.0 / max(PI * r0 * r0, 1.0);
+  vec3 bg = c.rgb * wc, bgW = vec3(wc), fg = vec3(0.0), fgW = vec3(0.0);
+  for (int i = 0; i < NMAX; i++) {
+    if (float(i) >= n) break;
+    float rho = sqrt((float(i) + 0.5) / n), a = float(i) * GA;
+    vec2 off = rho * R * vec2(cos(a), sin(a));
+    vec4 s = textureLod(uPre, vUv + off * uPx, lod);
+    float isFg = clamp((s0 - s.a - 1.0) * 0.5, 0.0, 1.0);
+    float rs = abs(s.a);
+    if (s.a > s0) rs = min(rs, r0);
+    rs = max(rs, 0.5);
+    float back = step(0.0, s.a);
+    vec3 r3 = rs * mix(vec3(1.035, 1.0, 1.035), vec3(1.0, 1.035, 1.0), back);
+    float d = rho * R;
+    // レモン形: 画の端ほど、円が 2 つの円の重なりに欠ける（点から見て、ここは -off の向き）
+    float d1 = length(-off - hv * rs), d2 = length(-off + hv * rs * 0.35);
+    vec3 cover = clamp(r3 - max(d, max(d1, d2)) + 0.5, 0.0, 1.0);
+    float t = min(d / rs, 1.0), t2 = t * t;
+    float shape = mix((1.0 - 0.45 * t2) * min(1.0, (1.0 - t) / 0.12 + 0.15) / 0.72, (1.0 + 0.55 * t2 * t2 * t2) / 1.1375, back);
+    vec3 w = cover * shape * area / (r3 * r3);
+    fg += s.rgb * w * isFg;
+    fgW += w * isFg;
+    bg += s.rgb * w * (1.0 - isFg);
+    bgW += w * (1.0 - isFg);
+  }
+  vec3 bgC = unboost(bg / max(bgW, 1e-6)), fgC = unboost(fg / max(fgW, 1e-6));
+  float al = clamp(max(fgW.r, max(fgW.g, fgW.b)), 0.0, 1.0);
+  float t0 = smoothstep(0.0, 1.5, r0);
+  o = vec4(((1.0 - al) * t0 * bgC + al * fgC) / uGain, 1.0 - (1.0 - al) * (1.0 - t0));
+}`);
+
+// 5) 現像の前に混ぜる: くっきりした元の画 ×（1 − a）＋ ぼけた分。ピントの合っている所は、細部を少しだけ立てる
+export const FS_BOKEH_MIX = fs(`
+uniform sampler2D uSrc;
+uniform sampler2D uBokeh;
+uniform mat3 uXf;
+uniform float uSharp;
+const vec3 WL = vec3(0.3, 0.6, 0.1);
+void main() {
+  vec2 uv = (uXf * vec3(vUv, 1.0)).xy;
+  vec3 s = texture(uSrc, uv).rgb;
+  vec4 b = texture(uBokeh, uv);
+  vec2 dx = dFdx(uv), dy = dFdy(uv);
+  vec3 nb = (texture(uSrc, uv + dx).rgb + texture(uSrc, uv - dx).rgb + texture(uSrc, uv + dy).rgb + texture(uSrc, uv - dy).rgb) * 0.25;
+  float L = dot(s, WL), Lb = dot(nb, WL);
+  float g = clamp(1.0 + uSharp * (1.0 - b.a) * (L - Lb) / max(L, 1e-4), 0.7, 1.5);
+  o = vec4(s * g * (1.0 - b.a) + b.rgb, 1.0);
+}`);

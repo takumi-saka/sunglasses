@@ -113,6 +113,7 @@ export function defaultParams() {
     pixel: 0, gameColor: 0, // 2026-11-21 ピクセルアート（ドットの大きさ。0 で無し）とゲームの色味（0〜200）
     sharpen: 0, noise: 0, colorNoise: 0,
     bw: false,
+    bokeh: 0, focus: null, // 2026-12-04 レンズのぼけ（0 で無し〜100）と、ピントを合わせる所（元の画の上の位置 { x, y }、0〜1。無ければ真ん中）
     flash: false, // フラッシュをたいて撮った写真か（写ルンですの現像で、白と明るさの決め方が変わる）
     crop: { cx: 0.5, cy: 0.5, w: 1, h: 1, angle: 0 },
   };
@@ -120,6 +121,7 @@ export function defaultParams() {
 export { HSL_KEYS };
 
 const I3 = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+const BOKEH_K = 1.0; // ぼけの強さ 100 で、距離の地図の差（0〜1）がおよそ 0.45 あれば、いちばん大きいぼけ（長い辺の 2.8%）になる
 function mul33(a, b) {
   const o = new Array(9);
   for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) o[r * 3 + c] = a[r * 3] * b[c] + a[r * 3 + 1] * b[3 + c] + a[r * 3 + 2] * b[6 + c];
@@ -164,6 +166,7 @@ export class Engine {
       raw2f: S.FS_RAW2F, jpeg2f: S.FS_JPEG2F, develop: S.FS_DEVELOP, blur: S.FS_BLUR, copy: S.FS_COPY, nr: S.FS_NR,
       texture: S.FS_TEXTURE, clarity: S.FS_CLARITY, sharpen: S.FS_SHARPEN, noise: S.FS_NOISE, finish: S.FS_FINISH,
       halSrc: S.FS_HAL_SRC, halAdd: S.FS_HAL_ADD, bloomSrc: S.FS_BLOOM_SRC, final: S.FS_FINAL,
+      bokehPre: S.FS_BOKEH_PRE, bokehTile: S.FS_BOKEH_TILE, bokehDilate: S.FS_BOKEH_DILATE, bokeh: S.FS_BOKEH, bokehMix: S.FS_BOKEH_MIX,
       utsExpose: S.FS_UTS_EXPOSE, utsNr: S.FS_UTS_NR, noise4: S.FS_NOISE4, utsFilm: S.FS_UTS_FILM, utsSharp: S.FS_UTS_SHARP,
     };
     this.progs = {};
@@ -397,6 +400,9 @@ export class Engine {
     this.evCache = {};
     this.utsCache = null;
     this.noiseCache = null;
+    if (this.depth) this.gl.deleteTexture(this.depth.tex);
+    this.depth = null;
+    this.bokehCache = null;
     this.seed = (Math.random() * 1e9) >>> 0;
     this.view = { zoom: 1, cx: 0.5, cy: 0.5 };
     this.requestRender();
@@ -530,11 +536,21 @@ export class Engine {
     const gain = (c) => (0.18 / im.key) * Math.pow(2, this.autoEv(c.id) + P.exposure);
     const gainN = (0.18 / im.key) * Math.pow(2, this.autoEv("neutral") + P.exposure);
     let cur = rt();
+    // 2026-12-04 レンズのぼけ: 現像の前に、光の量の画のまま、くっきりした元の画とぼかした画を混ぜておく（粒やにじみは、ぼけの上にかかる）
+    let srcTex = this.src.tex, srcXf = mul33(this._cropToSrc(), toCrop), mixed = null;
+    const bk = compare ? null : this._bokeh();
+    if (bk) {
+      mixed = rt();
+      this._pass("bokehMix", mixed, { uSrc: this.src.tex, uBokeh: bk.tex, uXf: srcXf, uSharp: bk.sharp });
+      srcTex = mixed.tex;
+      srcXf = I3;
+    }
     this._pass("develop", cur, {
-      uSrc: this.src.tex, uXf: mul33(this._cropToSrc(), toCrop), ...this._lookUniforms(lk, gain, im.meta),
+      uSrc: srcTex, uXf: srcXf, ...this._lookUniforms(lk, gain, im.meta),
       uAp0ToAp1: this.ap0ToAp1, uAp0ToSrgb: this.ap0ToSrgb, uNeutralCurve: this.neutralCurveTex,
       uGainN: gainN, uKnobs: compare ? 0 : 1, ...this._knobUniforms(),
     });
+    this._give(mixed);
     const swap = (o) => {
       this._give(cur);
       cur = o;
@@ -818,6 +834,103 @@ export class Engine {
     const cv = new OffscreenCanvas(VW, VH);
     cv.getContext("2d").putImageData(new ImageData(px, VW, VH), 0, 0);
     return cv.convertToBlob({ type: "image/jpeg", quality });
+  }
+
+  // ---------- レンズのぼけ（2026-12-04）----------
+  // 距離を読む AI に渡す画: 切り抜く前の全体を、素直な現像で小さく描く（縦横は 14 の倍数。AI の決まり）
+  depthInput(long = 518) {
+    const gl = this.gl, keep = this.params, a = this.src.w / this.src.h;
+    const q = (v) => Math.max(14, Math.round(v / 14) * 14);
+    const VW = a >= 1 ? q(long) : q(long * a), VH = a >= 1 ? q(long / a) : q(long);
+    this.params = defaultParams();
+    try {
+      const r = this._renderRegion(VW, VH, 0, 0, VW, VH, { compare: true });
+      r.reg = { VW, VH, x0: 0, y0: 0, bw: VW, bh: VH };
+      const t = this._rt(VW, VH, true);
+      this._final(r, t, I3, false);
+      const px = new Uint8Array(VW * VH * 4);
+      gl.readPixels(0, 0, VW, VH, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      this._release([t, ...r.used]);
+      return { width: VW, height: VH, pixels: px };
+    } finally {
+      this.params = keep;
+    }
+  }
+
+  hasDepth() {
+    return !!this.depth;
+  }
+
+  // 距離の地図を受け取る（data は近いほど大きい値。1 行目が上）。下から 2%〜上から 2% を 0〜1 にそろえて持つ
+  setDepth(data, w, h) {
+    const gl = this.gl, sorted = Float32Array.from(data).sort();
+    const lo = sorted[Math.floor(sorted.length * 0.02)], hi = sorted[Math.floor(sorted.length * 0.98)], span = Math.max(1e-6, hi - lo);
+    const d = new Float32Array(w * h);
+    for (let i = 0; i < d.length; i++) d[i] = C.clamp((data[i] - lo) / span, 0, 1);
+    if (this.depth) gl.deleteTexture(this.depth.tex);
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, w, h, 0, gl.RED, gl.FLOAT, d);
+    for (const [p, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE],
+      [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, p, v);
+    this.depth = { tex, w, h, data: d };
+    this.bokehCache = null;
+    this.requestRender();
+  }
+
+  // 画面の上の位置（キャンバスの画素）→ 元の画の上の位置（0〜1）。写真の外なら null
+  viewToSrc(px, py) {
+    const l = this.layout();
+    if (!l) return null;
+    const u = (px - l.dx + l.x0) / l.VW, v = (py - l.dy + l.y0) / l.VH;
+    if (px < l.dx || py < l.dy || px > l.dx + l.rw || py > l.dy + l.rh) return null;
+    const m = this._cropToSrc(), x = m[0] * u + m[1] * v + m[2], y = m[3] * u + m[4] * v + m[5];
+    return x < 0 || y < 0 || x > 1 || y > 1 ? null : { x: Math.round(x * 1e4) / 1e4, y: Math.round(y * 1e4) / 1e4 };
+  }
+
+  // ぼかした画（元の画の全体。長い辺 1536）。つまみかピントの位置が変わった時だけ作り直す
+  _bokeh() {
+    const P = this.params, dp = this.depth, im = this.image;
+    if (!(P.bokeh > 0) || !dp || !im) return null;
+    const f = P.focus || { x: 0.5, y: 0.5 }, key = [P.bokeh, f.x, f.y].join("|");
+    if (this.bokehCache && this.bokehCache.key === key) return this.bokehCache;
+    const gl = this.gl, sw = this.src.w, sh = this.src.h, sc = Math.min(1, 1536 / Math.max(sw, sh));
+    const w = Math.max(8, Math.round((sw * sc) / 8) * 8), h = Math.max(8, Math.round((sh * sc) / 8) * 8);
+    if (!this.bokehBuf || this.bokehBuf.w !== w || this.bokehBuf.h !== h) {
+      if (this.bokehBuf) for (const t of [this.bokehBuf.pre, this.bokehBuf.out]) (gl.deleteTexture(t.tex), gl.deleteFramebuffer(t.fb));
+      const make = (levels) => {
+        const tex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texStorage2D(gl.TEXTURE_2D, levels, gl.RGBA16F, w, h);
+        for (const [p, v] of [[gl.TEXTURE_MIN_FILTER, levels > 1 ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR],
+          [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, p, v);
+        const fb = gl.createFramebuffer();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+        return { tex, fb, w, h };
+      };
+      this.bokehBuf = { w, h, pre: make(4), out: make(1) };
+    }
+    const { pre, out } = this.bokehBuf;
+    // ピントの距離 = たたいた所のまわりの真ん中の値
+    const k = Math.max(2, Math.floor(dp.w / 60)), fx = Math.round(f.x * (dp.w - 1)), fy = Math.round(f.y * (dp.h - 1)), near = [];
+    for (let y = Math.max(0, fy - k); y <= Math.min(dp.h - 1, fy + k); y++) for (let x = Math.max(0, fx - k); x <= Math.min(dp.w - 1, fx + k); x++) near.push(dp.data[y * dp.w + x]);
+    near.sort((a, b) => a - b);
+    const focus = near[near.length >> 1];
+    const gain = (0.18 / im.key) * Math.pow(2, this.autoEv("neutral")), maxR = 0.028 * Math.max(w, h), st = P.bokeh / 100;
+    this._pass("bokehPre", pre, {
+      uSrc: this.src.tex, uDepth: dp.tex, uDpx: [1 / dp.w, 1 / dp.h], uLodD: Math.log2(Math.max(sw, sh) / Math.max(dp.w, dp.h)),
+      uGain: gain, uFocus: focus, uK: st * BOKEH_K * maxR, uDead: 0.03, uMaxR: maxR,
+    });
+    gl.bindTexture(gl.TEXTURE_2D, pre.tex);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    const t1 = this._rt(w / 8, h / 8), t2 = this._rt(w / 8, h / 8);
+    this._pass("bokehTile", t1, { uPre: pre.tex });
+    this._pass("bokehDilate", t2, { uTile: t1.tex });
+    this._pass("bokeh", out, { uPre: pre.tex, uTile: t2.tex, uPx: [1 / w, 1 / h], uGain: gain, uCat: 0.5 });
+    this._release([t1, t2]);
+    this.bokehCache = { key, tex: out.tex, sharp: 0.4 * st, focus };
+    return this.bokehCache;
   }
 
   // 確かめ用: 元の大きさ（または幅 width）で描き、画素の値（RGBA、1 行目が上）を返す

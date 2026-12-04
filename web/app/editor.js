@@ -2,6 +2,7 @@
 // 写真の上: 押している間は元の画、2 回たたくと全画面、2 本指でつまむと拡大、拡大中は 1 本指で動かす。
 // 写真の下: ルックの名前、動かす値（名前を横に並べ、選んだ 1 つを大きな数字と目盛りで動かす）、言葉のタブ。
 import { defaultParams, lookParams, lookState, sunCoreOf, sunGainOf, SOLO_CORES, SUN_CORES } from "../engine/engine.js";
+import { readDepth } from "../engine/depth.js";
 import { shotInfo } from "../engine/exif.js";
 import { UTSURUN_CORE } from "../engine/utsurun.js";
 import * as bridge from "./bridge.js";
@@ -224,6 +225,57 @@ export class Editor {
       left: layout.dx / dpr + "px", top: layout.dy / dpr + "px", width: layout.rw / dpr + "px", height: layout.rh / dpr + "px",
     });
     this.oneBtn.textContent = this.engine.view.zoom > 1.001 ? L("Fit", "全体表示") : L("100%", "100%");
+    if (this.bokehOn() && !this.engine.hasDepth() && !this.depthJob) setTimeout(() => this.ensureDepth(), 0);
+  }
+
+  // ---------- レンズのぼけ（2026-12-04）----------
+  bokehOn() {
+    return !!this.params && this.params.bokeh > 0 && !lookState(this.params).film;
+  }
+
+  // 距離の地図を用意する（写真ごとに 1 回。AI の部品は、はじめて使う時だけ読み込む）
+  ensureDepth() {
+    if (!this.item || this.loading) return Promise.resolve(false);
+    if (this.engine.hasDepth()) return Promise.resolve(true);
+    if (this.depthFailed === this.item) return Promise.resolve(false);
+    if (this.depthJob) return this.depthJob;
+    const item = this.item;
+    this.depthJob = (async () => {
+      try {
+        this.setBadge("距離を読んでいます…", true);
+        const d = await readDepth(this.engine.depthInput(), (p) => this.item === item && p < 1 && this.setBadge(`ぼけの部品を読み込んでいます… ${Math.round(p * 100)}%`, true));
+        if (this.item !== item) return false;
+        this.engine.setDepth(d.data, d.width, d.height);
+        this.setBadge("");
+        return true;
+      } catch (err) {
+        console.warn("depth", err);
+        if (this.item !== item) return false;
+        this.depthFailed = item;
+        this.setBadge("");
+        toast("距離を読めませんでした。この写真には、ぼけがかかりません");
+        return false;
+      } finally {
+        this.depthJob = null;
+        if (this.item && this.item !== item && this.bokehOn()) setTimeout(() => this.ensureDepth(), 0);
+      }
+    })();
+    return this.depthJob;
+  }
+
+  // 写真をたたいた所にピントを合わせる（効果のタブで、ぼけを上げている時だけ）
+  focusAt(x, y) {
+    if (this.group !== "effect" || !this.bokehOn() || !this.ready || this.landDeg) return;
+    const r = this.photo.getBoundingClientRect(), dpr = this.engine.canvas.width / Math.max(1, this.photo.clientWidth);
+    const at = this.engine.viewToSrc((x - r.left) * dpr, (y - r.top) * dpr);
+    if (!at) return;
+    this.setParam("focus", at);
+    this.commit();
+    bridge.haptic("tick");
+    const ring = h("div", { class: "ed-focus" });
+    Object.assign(ring.style, { left: x - r.left + "px", top: y - r.top + "px" });
+    this.photo.append(ring);
+    setTimeout(() => ring.remove(), 900);
   }
 
   setBadge(text, busy) {
@@ -258,7 +310,7 @@ export class Editor {
   // ---------- 写真の上の指の動き ----------
   gestures() {
     const el = this.photo, pts = new Map();
-    let start = null, pinch = null, longTimer = 0, comparing = false, moved = false, lastTap = { t: 0, x: 0, y: 0 };
+    let start = null, pinch = null, longTimer = 0, comparing = false, moved = false, lastTap = { t: 0, x: 0, y: 0 }, focusTimer = 0;
     // 全画面の横で入れ物を回しているときは、指の位置を回す前の向きに戻して読む
     const P = (e) => {
       const a = this.landDeg || 0;
@@ -344,9 +396,14 @@ export class Editor {
       if (!moved && start && now - start.t < 260) {
         if (now - lastTap.t < 320 && Math.hypot(P(e).x - lastTap.x, P(e).y - lastTap.y) < 40) {
           lastTap.t = 0;
+          clearTimeout(focusTimer);
           this.toggleFull();
         } else {
           lastTap = { t: now, x: P(e).x, y: P(e).y };
+          // 1 回だけたたいた時は、ピント合わせ（2 回たたく全画面と取り違えないよう、少し待ってから）
+          const { x, y } = lastTap;
+          clearTimeout(focusTimer);
+          focusTimer = setTimeout(() => this.focusAt(x, y), 330);
         }
       }
       start = null;
@@ -590,6 +647,7 @@ export class Editor {
     } else {
       // よく使うのいちばん左に、足した Aftersun の強さ（足していない時は出さない）
       body.push(this.dial(g.id, [g.id === "basic" ? this.sunSpec() : null, ...g.knobs.map((k) => this.spec(k))]), this.histBox);
+      if (g.id === "effect") body.push(h("p", { class: "note" }, "ぼけを上げたら、写真をたたいた所にピントが合います。はじめの 1 回だけ、部品の読み込みに少し時間がかかります。"));
       if (g.curve) body.push(...this.curvePanel());
       if (g.bw) body.push(h("div", { class: "ed-ln" }), this.switchRow(L("Black & White", "白黒"), "", this.params.bw, (on) => (this.setParam("bw", on), this.commit())));
     }
@@ -632,13 +690,13 @@ export class Editor {
       line(L("Camera", "現像"), this.words([["Sunglasses", !st.film, () => st.film && setFilm(false)], ["写ルンです", st.film, () => !st.film && setFilm(true)]])),
       line(L("Edits", "設定"), this.words([
         [L("Copy", "コピー"), false, () => {
-          const { crop, ...rest } = clone(this.params);
+          const { crop, focus, ...rest } = clone(this.params); // ピントの位置は写真ごとなので、切り抜きと同じく持ち出さない
           pref("clipboard", rest);
           toast("直しをコピーしました。ほかの写真で貼り付けできます（切り抜きは含めません）");
           this.renderPanel();
         }, { act: true }],
         [L("Paste", "ペースト"), false, () => {
-          this.params = { ...mergeParams(clip), crop: this.params.crop };
+          this.params = { ...mergeParams(clip), crop: this.params.crop, focus: this.params.focus };
           this.engine.setParams(this.params);
           bridge.haptic("confirm");
           redraw();
@@ -873,6 +931,7 @@ export class Editor {
     toast("書き出しています…", [], 0);
     await new Promise((r) => setTimeout(r, 40));
     try {
+      if (this.bokehOn()) await this.ensureDepth(); // ぼけの距離の地図がまだなら、待ってから書き出す
       const blob = await this.engine.exportJpeg({ maxSide, quality: 0.95 });
       const name = (item.name || "photo").replace(/\.[^.]+$/, "") + "_sunglasses.jpg";
       const p = this.params;
