@@ -505,9 +505,26 @@ uniform mat3 uXf;
 uniform mat3 uToRgb;
 uniform float uK;
 uniform float uZf;          // 青い層の床（utsurun.js の P.zf）
+uniform mat3 uToCam;        // 元の画 → センサーの色（端末が決めた白。センサーがあふれる量 = 1）
+uniform vec3 uClip;         // センサーがあふれた所の直し（utsurun.js の CLIP）。x = 始まり（0 なら何もしない）、y = 終わり、z = 光を何倍と見るか
+const vec2 RING[8] = vec2[8](vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0), vec2(0.7, 0.7), vec2(-0.7, 0.7), vec2(0.7, -0.7), vec2(-0.7, -0.7));
+float camTop(vec3 ap0) {
+  vec3 c = uToCam * ap0;
+  return max(c.r, max(c.g, c.b));
+}
 void main() {
-  vec3 ap0 = texture(uSrc, (uXf * vec3(vUv, 1.0)).xy).rgb;
+  vec2 uv = (uXf * vec3(vUv, 1.0)).xy;
+  vec3 ap0 = texture(uSrc, uv).rgb;
   vec3 v = uToRgb * ap0;
+  if (uClip.x > 0.0) {
+    // あふれの度合いは、まわりの 8 点とならした値で見る（1 画素ごとのノイズで、境目がざらつかないように）。
+    // あふれ切った画素は、まわりがどうでも白へ寄せる（くっきりした境目の内側に、灰色の線を残さない）
+    vec2 st = max(2.5 / vec2(textureSize(uSrc, 0)), 1.5 * (abs(dFdx(uv)) + abs(dFdy(uv))));
+    float m = camTop(ap0), mb = m;
+    for (int i = 0; i < 8; i++) mb += camTop(texture(uSrc, uv + RING[i] * st).rgb);
+    float w = max(smoothstep(uClip.x, uClip.y, mb / 9.0), smoothstep(uClip.y - 0.06, uClip.y, m));
+    v = mix(v, vec3(max(v.r, max(v.g, v.b))), w) * (1.0 + (uClip.z - 1.0) * w);
+  }
   v.b = max(v.b, uZf * dot(v, vec3(0.01773, 0.10948, 0.87296)));
   o = vec4(max(v, 0.0) * uK, 1.0);
 }`);

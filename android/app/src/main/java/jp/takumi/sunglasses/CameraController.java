@@ -105,6 +105,12 @@ final class CameraController {
     // 写ルンですの光り方（予備の発光なしの 1 回）で使う、決め打ちの明るさ: 感度 1600・1/60 秒
     private static final int ONCE_ISO = 1600;
     private static final long ONCE_EXPOSURE = 16_666_667L;
+    // 近い物ほどライトが強く当たる（距離の 2 乗に反比例）ので、ピントが 1m より近い時は明るさを下げる（2026-12-13）。
+    // 下げる量 = (ピントの距離 ÷ 1m) の ONCE_NEAR_POWER 乗。2 乗なら 1m の物と同じ明るさになる。
+    // 1.5 乗は、近い物を少し明るめに残す（30cm で約 1.8 倍、20cm で約 2.2 倍）。写ルンですらしい白さは残し、センサーがあふれて白が濁るのを避ける。
+    // 真っ暗にしないよう、下げるのは ONCE_NEAR_MIN 倍まで。ピントが合っていない時と、距離の単位が当てにならないカメラでは下げない
+    private static final double ONCE_NEAR_POWER = 1.5;
+    private static final double ONCE_NEAR_MIN = 1.0 / 16;
     private static final long FLASH_MAX_EXPOSURE = 33_333_333L; // ライトをつけたまま撮る時のシャッターは 1/30 秒より長くしない
     private boolean hasFlash, flashBusy, strobe;
     private int torchMax;
@@ -919,6 +925,7 @@ final class CameraController {
 
     // 予備の発光なしで、決めた明るさのまま 1 回だけ光らせて撮る（写ルンですの光り方）。
     // 明るさ（感度 × シャッター）は ONCE_ISO・ONCE_EXPOSURE の決め打ち。スマホのライトで 1m くらいの物がちょうどよく写る量。
+    // ピントが 1m より近い時だけ、近さの分を下げる（ONCE_NEAR_POWER）。
     // 周りが明るい時は、周りの光だけで白く飛ばないように、撮る画面の自動の明るさの 0.7 倍までに抑える
     private void shootOnce(double ev) {
         try {
@@ -926,6 +933,15 @@ final class CameraController {
             Range<Long> tr = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
             int isoMin = ir == null ? 50 : ir.getLower(), isoMax = ir == null ? 3200 : ir.getUpper();
             double amount = (double) ONCE_ISO * ONCE_EXPOSURE; // 感度 × シャッター（ナノ秒）
+            // ピントの距離（ジオプター = 1 ÷ メートル）が 1m より近い時は、近さの分だけ下げる
+            Float fd = lastPreview == null ? null : lastPreview.get(CaptureResult.LENS_FOCUS_DISTANCE);
+            Integer afs = lastPreview == null ? null : lastPreview.get(CaptureResult.CONTROL_AF_STATE);
+            Integer cal = chars.get(CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION);
+            boolean focused = manFocus != null || (afs != null && (afs == CameraMetadata.CONTROL_AF_STATE_PASSIVE_FOCUSED || afs == CameraMetadata.CONTROL_AF_STATE_FOCUSED_LOCKED));
+            boolean inMeters = cal != null && cal != CameraMetadata.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_UNCALIBRATED;
+            double near = 1;
+            if (fd != null && fd > 1f && focused && inMeters) near = Math.max(ONCE_NEAR_MIN, Math.pow(1.0 / fd, ONCE_NEAR_POWER));
+            amount *= near;
             Long et = lastPreview == null ? null : lastPreview.get(CaptureResult.SENSOR_EXPOSURE_TIME);
             Integer iso = lastPreview == null ? null : lastPreview.get(CaptureResult.SENSOR_SENSITIVITY);
             boolean capped = false;
@@ -958,7 +974,7 @@ final class CameraController {
             b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, t);
             b.set(CaptureRequest.SENSOR_FRAME_DURATION, Math.max(t, 33_333_333L));
             b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_SINGLE);
-            b.setTag(new String[]{"F", base, String.format(Locale.US, "ev=%.1f mode=once set=%d,%.5f capped=%d", ev, sv, t / 1e9, capped ? 1 : 0)});
+            b.setTag(new String[]{"F", base, String.format(Locale.US, "ev=%.1f mode=once set=%d,%.5f capped=%d near=%.3f fd=%.2f af=%d cal=%d", ev, sv, t / 1e9, capped ? 1 : 0, near, fd == null ? -1f : fd, afs == null ? -1 : afs, cal == null ? -1 : cal)});
             session.capture(b.build(), flashCallback, bg);
         } catch (Exception e) {
             flashFailed(e);

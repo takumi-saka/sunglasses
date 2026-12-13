@@ -642,8 +642,9 @@ export class Engine {
     if (this.utsCache && this.utsCache.key === key) return this.utsCache;
     // フラッシュの写真は、フラッシュの光を白として写す
     const toRgb = UT.toDaylightSrgb(im.meta && im.meta.light, this.ap0ToSrgb, flash ? UT.FLASH_WHITE : undefined), { k, lifted } = UT.exposureOf(im, flash);
-    const st = UT.frameStats(im.small, 160, Math.round(im.small.length / 480), this._cropToSrc(), toRgb, k, aspect, P.exposure, UT.rules(flash, lifted));
-    this.utsCache = { key, toRgb, k, lifted, nr: UT.noiseAmount(im.meta), nrSigma: UT.noiseSigma(im.meta, k), ...st };
+    const clip = UT.clipOf(im.meta && im.meta.light, this.ap0ToSrgb, flash);
+    const st = UT.frameStats(im.small, 160, Math.round(im.small.length / 480), this._cropToSrc(), toRgb, k, aspect, P.exposure, UT.rules(flash, lifted), clip);
+    this.utsCache = { key, toRgb, k, lifted, clip, nr: UT.noiseAmount(im.meta), nrSigma: UT.noiseSigma(im.meta, k), ...st };
     return this.utsCache;
   }
 
@@ -660,7 +661,8 @@ export class Engine {
     const rt = () => this._rt(bw, bh);
     const toCrop = [bw / VW, 0, x0 / VW, 0, bh / VH, y0 / VH, 0, 0, 1];
     let H = rt();
-    this._pass("utsExpose", H, { uSrc: src, uXf: xf, uToRgb: f.toRgb, uK: f.k / UT.GRAY, uZf: Q.zf || 0 });
+    this._pass("utsExpose", H, { uSrc: src, uXf: xf, uToRgb: f.toRgb, uK: f.k / UT.GRAY, uZf: Q.zf || 0,
+      uToCam: f.clip ? f.clip.toCam : I3, uClip: f.clip ? [f.clip.from, f.clip.to, f.boost || 1] : [0, 1, 1] });
     const scale = Math.max(VW, VH) / 1500;
     if (f.nr > 0) {
       // センサーのノイズ（暗い所で感度が上がった分のざらつきと色の点々）を、フィルムに当てる前に消す。粒はフィルムの粒だけにする
@@ -978,8 +980,9 @@ export class Engine {
       const flash = !!(params && params.flash);
       const toRgb = UT.toDaylightSrgb(t.meta && t.meta.light, this.ap0ToSrgb, flash ? UT.FLASH_WHITE : undefined);
       const { k, lifted } = UT.exposureOf({ kind: t.kind || "raw", meta: t.meta, key, small }, flash);
-      const st = UT.frameStats(small, 160, Math.round(small.length / 480), I3, toRgb, k, w / h, params ? params.exposure || 0 : 0, UT.rules(flash, lifted));
-      const r = this._utsDraw(up, I3, { toRgb, k, ...st }, w, h, 0, 0, w, h, { grain: false });
+      const clip = UT.clipOf(t.meta && t.meta.light, this.ap0ToSrgb, flash);
+      const st = UT.frameStats(small, 160, Math.round(small.length / 480), I3, toRgb, k, w / h, params ? params.exposure || 0 : 0, UT.rules(flash, lifted), clip);
+      const r = this._utsDraw(up, I3, { toRgb, k, clip, ...st }, w, h, 0, 0, w, h, { grain: false });
       const out = this._rt(w, h, true);
       this._pass("final", out, { uRgb: r.rgb, uGlow: r.rgb, uBloomOn: 0, uBloom: 0, uWarm: 0, uXf: I3, uBw: params && params.bw ? 1 : 0, uClip: 0, ...this._thumbFx(fx, w, h) });
       const px = new Uint8ClampedArray(w * h * 4);

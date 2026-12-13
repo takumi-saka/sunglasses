@@ -92,9 +92,29 @@ export const FLASH = { hi: 16, lift: 32, liftMax: 0.3, print: 0.2 };
 // フラッシュの写真は、この光を白として写す（昼の光を白にすると緑がかる）。周りの明かり（電球など）は、その色のまま写る。
 // 端末が決めた白（撮る前の周りの明かりに合っていることがある）にはよらない。値は Xiaomi 17 Ultra のフラッシュの写真 6 枚のまん中
 export const FLASH_WHITE = [0.873, 1, 0.938];
+// センサーがあふれた所の直し（2026-12-13。フラッシュの写真だけ）: 近い物にフラッシュが当たると、センサーがあふれて値が頭打ちになる。
+// あふれた所は本当の色も明るさも分からない（色ごとにあふれる順が違うので、境目は緑や桃色に化ける。端末が決めた白とフラッシュの白がずれていると、面がクリーム色になる）。
+// フィルムは光が多すぎた所が白く抜けるので、あふれに近づくほど色を白へ寄せ、あふれた面が「紙の白」に仕上がるだけ光の量を足す。
+// コマ全体の焼きの明るさは変えない（あふれていない所は、直す前と同じに仕上がる）。
+// from〜to = 白へ寄せ始める量〜寄せ切る量（センサーの色のうち、いちばん大きい色。あふれ = 1）
+// white = あふれた面の仕上がりの明るさ（log10。18% の灰色 = 0）。max = 光の量を足す倍率の上限
+export const CLIP = { from: 0.7, to: 0.98, white: 0.68, max: 3 };
 // 確かめ用（dev/check.html から値を差し替える。アプリでは空のまま）
 export const TUNE = {};
 const dark = () => ({ ...DARK, ...(TUNE.dark || {}) }), flashOf = () => ({ ...FLASH, ...(TUNE.flash || {}) });
+// あふれた所の直しに使う量。toCam = 元の画（AP0）→ センサーの色。フラッシュの写真でなければ null（何もしない）
+export function clipOf(light, ap0ToSrgb, flash) {
+  const C = { ...CLIP, ...(TUNE.clip || {}) };
+  if (!flash || !(C.from > 0) || !light || !Array.isArray(light.cam) || light.cam.length !== 9) return null;
+  const camInv = inv3(light.cam);
+  if (!camInv) return null;
+  const toCam = mm3(camInv, ap0ToSrgb);
+  return toCam.some((v) => !Number.isFinite(v)) ? null : { ...C, toCam };
+}
+const smooth = (a, b, x) => {
+  const t = clamp((x - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+};
 
 // 元の画の明るい所（上から 5% の所の明るさ）。小さな画（幅 160）から出す
 export function brightOf(small) {
@@ -168,10 +188,12 @@ function percentile(sorted, q) {
 // small: 元の画を小さくした物（AP0、光の量に比例、sw×sh）。cropToSrc: 切り抜きの中の位置 → 元の画の位置。
 // toRgb・k: toDaylightSrgb と exposureScale の値。aspect: 切り抜きの横 ÷ 縦。exposure: 露出のつまみ（段。プリントを明るく・暗く焼く）
 // 返す物: flare（かぶりとして全体に足す光の量、灰色 = 1）、gain（薄いネガの明暗を引き伸ばす倍率）、
-//         offset（明るさと色の合わせ。log10、3 色）、shift・col・key（確かめ用）
-export function frameStats(small, sw, sh, cropToSrc, toRgb, k, aspect, exposure = 0, Q = P) {
+//         offset（明るさと色の合わせ。log10、3 色）、shift・col・key・sat（あふれた所の割合）（確かめ用）
+// clip: あふれた所の直し（clipOf の値。無ければ何もしない）。画（FS_UTS_EXPOSE）と同じく色を白へ寄せてから見る。
+//       返す boost = あふれた所の光の量を何倍と見るか（焼きの明るさを決めたあとで、あふれた面が clip.white に仕上がるように決める）
+export function frameStats(small, sw, sh, cropToSrc, toRgb, k, aspect, exposure = 0, Q = P, clip = null) {
   const GW = aspect >= 1 ? 96 : 64, GH = aspect >= 1 ? 64 : 96, n = GW * GH;
-  const H = new Float32Array(n * 3), M = mixMatrix(Q), kk = k / GRAY;
+  const H = new Float32Array(n * 3), M = mixMatrix(Q), kk = k / GRAY, W = new Float32Array(n);
   const r2den = (aspect * aspect) / 4 + 0.25;
   const sum = [0, 0, 0];
   for (let j = 0; j < GH; j++) {
@@ -183,6 +205,12 @@ export function frameStats(small, sw, sh, cropToSrc, toRgb, k, aspect, exposure 
       const at = (x, y, c) => small[(y * sw + x) * 3 + c];
       const ap0 = [0, 1, 2].map((c) => (at(xa, ya, c) * (1 - fx) + at(xb, ya, c) * fx) * (1 - fy) + (at(xa, yb, c) * (1 - fx) + at(xb, yb, c) * fx) * fy);
       const rgb = mul3(toRgb, ap0[0], ap0[1], ap0[2]);
+      if (clip) {
+        const cm = mul3(clip.toCam, ap0[0], ap0[1], ap0[2]), w = smooth(clip.from, clip.to, Math.max(cm[0], cm[1], cm[2]));
+        const top = Math.max(rgb[0], rgb[1], rgb[2]);
+        for (let c = 0; c < 3; c++) rgb[c] += (top - rgb[c]) * w;
+        W[j * GW + i] = w;
+      }
       if (Q.zf) rgb[2] = Math.max(rgb[2], Q.zf * (0.01773 * rgb[0] + 0.10948 * rgb[1] + 0.87296 * rgb[2]));
       const r2 = ((u - 0.5) * (u - 0.5) * aspect * aspect + (v - 0.5) * (v - 0.5)) / r2den;
       const f = kk / Math.pow(1 + Q.vig * r2, 2);
@@ -196,19 +224,21 @@ export function frameStats(small, sw, sh, cropToSrc, toRgb, k, aspect, exposure 
   const flare = sum.map((s) => (Q.flare * s) / n);
   // 18% の灰色がちょうどよく写った時を 0 とした、光の量の見積もり（log10）
   const lum = new Float32Array(n), td = [Q.toe_d[0], 0, Q.toe_d[1]], chan = [0, 0, 0];
-  let ws = 0, wl = 0;
+  let ws = 0, wl = 0, sat = 0;
+  for (let p = 0; p < n; p++) sat += W[p] / n;
+  // 光の量（3 色、かぶり込み）→ 明るさの見積もりと、色ごとの値
+  const lumOf = (h) => {
+    const mh = mul3(M, h[0], h[1], h[2]);
+    if (Q.mg) for (let c = 0; c < 3; c++) mh[c] = Math.max(mh[c], Q.mg * h[c]);
+    const d = density(mh, Q);
+    const e3 = [0, 1, 2].map((c) => d[c] / FILM.gamma[c] + FILM.x0 + td[c] - FILM.xgray), top = Math.max(e3[0], e3[1], e3[2]) - (Q.lum_spread ?? Infinity);
+    return { e3, l: (Math.max(e3[0], top) + Math.max(e3[1], top) + Math.max(e3[2], top)) / 3 };
+  };
   for (let j = 0; j < GH; j++) {
     for (let i = 0; i < GW; i++) {
       const p = j * GW + i, h = [H[p * 3] + flare[0], H[p * 3 + 1] + flare[1], H[p * 3 + 2] + flare[2]];
-      const mh = mul3(M, h[0], h[1], h[2]);
-      if (Q.mg) for (let c = 0; c < 3; c++) mh[c] = Math.max(mh[c], Q.mg * h[c]);
-      const d = density(mh, Q);
-      const e3 = [0, 1, 2].map((c) => d[c] / FILM.gamma[c] + FILM.x0 + td[c] - FILM.xgray), top = Math.max(e3[0], e3[1], e3[2]) - (Q.lum_spread ?? Infinity);
-      let l = 0;
-      for (let c = 0; c < 3; c++) {
-        chan[c] += e3[c];
-        l += Math.max(e3[c], top) / 3;
-      }
+      const { e3, l } = lumOf(h);
+      for (let c = 0; c < 3; c++) chan[c] += e3[c];
       lum[p] = l;
       const wt = Math.exp(-(Math.pow((i - GW / 2) / (GW / 2), 2) + Math.pow((j - GH / 2) / (GH / 2), 2)) * 0.8); // まん中を重く見る
       ws += wt;
@@ -242,5 +272,11 @@ export function frameStats(small, sw, sh, cropToSrc, toRgb, k, aspect, exposure 
   const gain = 1 + (clamp(Q.crange / Math.max(p95 - p5, 1e-3), 1, Q.cmax) - 1) * clamp(-shift / 0.5, 0, 1);
   const warm = [Q.warm[0] / 2 - Q.warm[1] / 2, Q.warm[1], -Q.warm[0] / 2 - Q.warm[1] / 2];
   const print = shift - exposure * Math.log10(2) - (sc ? (sc[2] || 0) * cast : 0);
-  return { flare, gain, offset: [0, 1, 2].map((c) => -print - col[c] + warm[c]), shift, col, key, mean, p5, p95, p99, sep, ov, crot: (Q.rot_cast ? Q.rot_cast[0] : 0) * cast };
+  // あふれた面（画面のまん中にある時）の仕上がりの明るさを clip.white にそろえるだけ、光の量を足す
+  let boost = 1;
+  if (clip) {
+    const w1 = mul3(toRgb, 1, 1, 1), top = Math.max(w1[0], w1[1], w1[2]) * kk;
+    boost = clamp(Math.pow(10, clip.white - (lumOf([top + flare[0], top + flare[1], top + flare[2]]).l - shift)), 1, clip.max);
+  }
+  return { flare, gain, offset: [0, 1, 2].map((c) => -print - col[c] + warm[c]), shift, col, key, mean, p5, p95, p99, sat, boost, sep, ov, crot: (Q.rot_cast ? Q.rot_cast[0] : 0) * cast };
 }

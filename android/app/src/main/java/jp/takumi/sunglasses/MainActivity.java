@@ -90,7 +90,7 @@ public class MainActivity extends Activity {
     private static final String HOST = BuildConfig.HOST;
     private static final String START_URL = BuildConfig.START_URL;
     private static final String LOCAL = BuildConfig.LOCAL_PREFIX;
-    private static final int BRIDGE_VERSION = 8; // 8: 撮る画面のピクセルアートとゲームの色味（2026-11-21）、7: 写ルンですの光り方（予備の発光なしで 1 回だけ光る。2026-11-15）、6: フラッシュをたいて撮る（2026-11-15）、5: 拡大・個別のレンズ（2026-11-13）、 2: 撮る機能、3: 核を 2 つ混ぜる・手動のシャッター速度など（2026-11-05）、4: 写真の削除（2026-11-06）
+    private static final int BRIDGE_VERSION = 9; // 9: 写ルンですの光り方で、近い物は明るさを下げる（窓口は同じ。2026-12-13）、8: 撮る画面のピクセルアートとゲームの色味（2026-11-21）、7: 写ルンですの光り方（予備の発光なしで 1 回だけ光る。2026-11-15）、6: フラッシュをたいて撮る（2026-11-15）、5: 拡大・個別のレンズ（2026-11-13）、 2: 撮る機能、3: 核を 2 つ混ぜる・手動のシャッター速度など（2026-11-05）、4: 写真の削除（2026-11-06）
     private static final String ACTION_CAMERA = "jp.takumi.sunglasses.CAMERA";
     private static final int REQ_PICK = 1;
     private static final int REQ_CHOOSER = 2;
