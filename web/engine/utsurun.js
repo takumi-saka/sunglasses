@@ -98,7 +98,8 @@ export const FLASH_WHITE = [0.873, 1, 0.938];
 // コマ全体の焼きの明るさは変えない（あふれていない所は、直す前と同じに仕上がる）。
 // from〜to = 白へ寄せ始める量〜寄せ切る量（センサーの色のうち、いちばん大きい色。あふれ = 1）
 // white = あふれた面の仕上がりの明るさ（log10。18% の灰色 = 0）。max = 光の量を足す倍率の上限
-export const CLIP = { from: 0.7, to: 0.98, white: 0.68, max: 3 };
+// 2026-12-14 切ってある（from: 0）。白い車体などの広い明るい面まで色が抜けて白黒のようになり、写ルンですの色から外れたため（本人の指摘）。確かめ用に dev から from を入れた時だけ動く
+export const CLIP = { from: 0, to: 0.98, white: 0.68, max: 3 };
 // 確かめ用（dev/check.html から値を差し替える。アプリでは空のまま）
 export const TUNE = {};
 const dark = () => ({ ...DARK, ...(TUNE.dark || {}) }), flashOf = () => ({ ...FLASH, ...(TUNE.flash || {}) });
