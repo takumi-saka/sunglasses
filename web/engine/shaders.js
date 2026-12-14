@@ -506,6 +506,7 @@ uniform mat3 uToRgb;
 uniform float uK;
 uniform float uZf;          // 青い層の床（utsurun.js の P.zf）
 uniform mat3 uToCam;        // 元の画 → センサーの色（端末が決めた白。センサーがあふれる量 = 1）
+uniform vec3 uTint;        // あふれた所が引き継ぐ色あい（同じコマの、あふれる手前の明るい所の色）
 uniform vec3 uClip;         // センサーがあふれた所の直し（utsurun.js の CLIP）。x = 始まり（0 なら何もしない）、y = 終わり、z = 光を何倍と見るか
 const vec2 RING[8] = vec2[8](vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0), vec2(0.7, 0.7), vec2(-0.7, 0.7), vec2(0.7, -0.7), vec2(-0.7, -0.7));
 float camTop(vec3 ap0) {
@@ -523,7 +524,7 @@ void main() {
     float m = camTop(ap0), mb = m;
     for (int i = 0; i < 8; i++) mb += camTop(texture(uSrc, uv + RING[i] * st).rgb);
     float w = max(smoothstep(uClip.x, uClip.y, mb / 9.0), smoothstep(uClip.y - 0.06, uClip.y, m));
-    v = mix(v, vec3(max(v.r, max(v.g, v.b))), w) * (1.0 + (uClip.z - 1.0) * w);
+    v = mix(v, uTint * max(v.r, max(v.g, v.b)), w) * (1.0 + (uClip.z - 1.0) * w);
   }
   v.b = max(v.b, uZf * dot(v, vec3(0.01773, 0.10948, 0.87296)));
   o = vec4(max(v, 0.0) * uK, 1.0);
@@ -606,7 +607,7 @@ uniform vec3 uPaper;      // s, e0, nu
 uniform float uSat;
 uniform float uSep;       // ネガの上での色の分かれ方の倍率（1 でそのまま）
 uniform int uFinOn;
-uniform float uFin[15];   // 色の仕上げの値（並びは utsurun.js の P.fin の説明）
+uniform float uFin[18];   // 色の仕上げの値（並びは utsurun.js の P.fin の説明）
 uniform vec3 uCastRot;    // 色かぶりの強いコマで、暗い所〜中くらいの所の赤茶色を黄の方へ回す [角度（度）, ここより暗い所は全部回す明るさ, ここより明るい所は回さない明るさ]（utsurun.js の P.rot_cast）
 const float LN10 = 2.302585092994046;
 // Oklab（線形 sRGB との行き来）
@@ -631,11 +632,14 @@ vec3 finishColor(vec3 lin) {
   float bright = sst(0.55, 0.8, L), dark = 1.0 - sst(0.3, 0.55, L);
   float wblue = hwin(h, 185.0, 215.0, 255.0, 285.0), wwarm = hwin(h, 25.0, 50.0, 90.0, 115.0), wgreen = hwin(h, 105.0, 125.0, 150.0, 175.0);
   float hh = h > 180.0 ? h - 360.0 : h;
+  float wred = sst(-20.0, 0.0, hh) * (1.0 - sst(30.0, 50.0, hh));   // 赤〜朱色（uFin[15] で回す）
   float wcast = sst(10.0, 35.0, hh) * (1.0 - sst(70.0, 110.0, hh)) * (1.0 - sst(uCastRot.y, uCastRot.z, L));
-  float h2 = radians(h + uFin[9] * wblue * bright + uFin[11] * wwarm * bright + uFin[12] * wwarm * dark + uFin[13] * wgreen + uCastRot.x * wcast);
+  float h2 = radians(h + uFin[9] * wblue * bright + uFin[11] * wwarm * bright + uFin[12] * wwarm * dark + uFin[13] * wgreen + uFin[15] * wred + uCastRot.x * wcast);
   float k = uFin[6] * wd + uFin[7] * wm + uFin[8] * wb;
   float C2 = C * k * (1.0 + (uFin[10] - 1.0) * wblue * sst(0.45, 0.75, L)) * (1.0 + (uFin[14] - 1.0) * wgreen);
-  vec3 lms = OK_M2I * vec3(L, C2 * cos(h2), C2 * sin(h2));
+  if (uFin[17] > 0.0 && C2 > uFin[17]) C2 = mix(C2, uFin[17] + (C2 - uFin[17]) * 0.35, wblue);   // 青の鮮やかさの上限（uFin[17]: 0 で何もしない）
+  float L2 = L > 0.94 ? 0.94 + (L - 0.94) * uFin[16] : L;   // 白の上限（uFin[16]: 1 で何もしない）
+  vec3 lms = OK_M2I * vec3(L2, C2 * cos(h2), C2 * sin(h2));
   return clamp(OK_M1I * (lms * lms * lms), 0.0, 1.0);
 }
 void main() {

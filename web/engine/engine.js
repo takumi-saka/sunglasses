@@ -657,12 +657,12 @@ export class Engine {
 
   // src: 元の画（AP0）。xf: 描く範囲の中の位置 → 元の画の位置。f: コマごとに決める量（_utsFrame の形）
   _utsDraw(src, xf, f, VW, VH, x0, y0, bw, bh, { grain = true } = {}) {
-    const Q = UT.P, F = UT.FILM;
+    const Q = UT.TUNE.p ? { ...UT.P, ...UT.TUNE.p } : UT.P, F = UT.FILM;
     const rt = () => this._rt(bw, bh);
     const toCrop = [bw / VW, 0, x0 / VW, 0, bh / VH, y0 / VH, 0, 0, 1];
     let H = rt();
     this._pass("utsExpose", H, { uSrc: src, uXf: xf, uToRgb: f.toRgb, uK: f.k / UT.GRAY, uZf: Q.zf || 0,
-      uToCam: f.clip ? f.clip.toCam : I3, uClip: f.clip ? [f.clip.from, f.clip.to, f.boost || 1] : [0, 1, 1] });
+      uToCam: f.clip ? f.clip.toCam : I3, uClip: f.clip ? [f.clip.from, f.clip.to, f.boost || 1] : [0, 1, 1], uTint: f.clip && f.tint ? f.tint : [1, 1, 1] });
     const scale = Math.max(VW, VH) / 1500;
     if (f.nr > 0) {
       // センサーのノイズ（暗い所で感度が上がった分のざらつきと色の点々）を、フィルムに当てる前に消す。粒はフィルムの粒だけにする
@@ -697,12 +697,12 @@ export class Engine {
     const film = rt(), den = (VW * VW + VH * VH) / 4;
     this._pass("utsFilm", film, {
       uBlurA: A, uBlurB: B, uNoise: noise || A, uToCrop: toCrop, uR2: [(VW * VW) / den, (VH * VH) / den],
-      uVig: Q.vig, uFlare: f.flare, uMix: UT.mixMatrix(Q), uMg: Q.mg || 0, uGamma: F.gamma, uToeD: [Q.toe_d[0], 0, Q.toe_d[1]],
+      uVig: f.vig ?? Q.vig, uFlare: f.flare, uMix: UT.mixMatrix(Q), uMg: Q.mg || 0, uGamma: F.gamma, uToeD: [Q.toe_d[0], 0, Q.toe_d[1]],
       uFilm: [F.x0, F.toe, F.dmax, F.xgray], uGrainOn: noise ? 1 : 0,
       uGrain: [sigma, Math.sqrt(gy) / norm, Math.sqrt(Math.max(gz, 0)) / norm], uGrainShape: UT.GRAIN_SHAPE,
-      uGain: f.gain, uOffset: f.offset, uRange: [Q.range + Q.rng_rb[0], Q.range, Q.range + Q.rng_rb[1]],
-      uPaper: [Q.s, Q.e0, Q.nu], uSat: Q.sat, uSep: f.sep ?? Q.sep ?? 1, uCastRot: [f.crot || 0, Q.rot_cast ? Q.rot_cast[1] : 2, Q.rot_cast ? Q.rot_cast[2] : 3],
-      uFinOn: Q.fin ? 1 : 0, uFin: Q.fin || [0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 0, 1],
+      uGain: f.gain, uOffset: f.offset, uRange: [Q.range + Q.rng_rb[0] + (f.rngd ? f.rngd[0] : 0), Q.range + (f.rngd ? f.rngd[1] : 0), Q.range + Q.rng_rb[1] + (f.rngd ? f.rngd[2] : 0)],
+      uPaper: [Q.s, Q.e0, Q.nu], uSat: f.psat ?? Q.sat, uSep: f.sep ?? Q.sep ?? 1, uCastRot: [f.crot || 0, Q.rot_cast ? Q.rot_cast[1] : 2, Q.rot_cast ? Q.rot_cast[2] : 3],
+      uFinOn: Q.fin ? 1 : 0, uFin: (f => f.concat([0, 1, 0].slice(f.length - 15)))(f.fin || Q.fin || [0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 0, 1]),   // 16・17 番目（赤の回し・白の上限）が無ければ「何もしない」値を足す
     });
     this._release([A, B, noise]);
     let rgb = film;

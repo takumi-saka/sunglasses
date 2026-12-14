@@ -16,7 +16,7 @@ export const P = {
   cal: 0.0, vig: 0.34, flare: 0.05899944388504911, blur: [0.55, 2.2],
   mix: 0.033778077048339177, gb: 0.04, rg: 0.0, bg: 0.0, sharp: 0.5,
   grain: 2.35, grain_rho: 0.5, toe_d: [-0.04151081452044375, -0.08614265828803996],
-  wm: 0.5, hi_off: 0.45, kd: 0.9, lift_max: 0.8744212962962958, dark_max: 1.2, bias: -0.0004220561119493123,
+  wm: 0.5, hi_off: 0.45, kd: 0.9, lift_max: 0.8744212962962958, dark_max: 1.2, bias: 0.08,   // 2026-12-14 本物（Lomography 1,345 枚）の明るさに合わせて上げた（前は -0.00042）
   // 色かぶりの強いコマ（電球の室内など）の扱い（2026-12-01。本物のフラッシュなし・暖色の室内 19 枚と、281 枚の確かめで決めた）
   // kc_over: 色の片寄りが線（kc_max / kc）を超えた分を直す強さ [多すぎる色を引く, 足りない色を足す]。
   // kc_gate: 赤（青）が多すぎる分は、緑と反対側の色の差がこの値より大きい時だけ直す。
@@ -30,7 +30,7 @@ export const P = {
   //          明るい所は回さない（回すと唐揚げやピザの生地がカーキ色、肌が黄色になる）。赤そのもの（飲み物・服の赤）も回さない（境目は shaders.js の wcast）。
   kc: 0.45, kc_max: 0.2, kc_over: [1.0, 0.7], kc_gate: 0.25, lum_spread: 0.9, zf: 1, mg: 0.8, sep_cast: [1.0, 0.1, 0.1], rot_cast: [25, 0.55, 0.8], crange: 0.6, cmax: 1.6,
   range: 2.6, s: 1.2729885029297487, e0: -0.1103631455373254, nu: 0.21525091350431153,
-  rng_rb: [0.0035504287350343233, 0.4932813362833631], sat: 0.7115008110329925,
+  rng_rb: [0.0035504287350343233, 0.4932813362833631], sat: 0.75,
   warm: [-0.023125444165213636, -0.010393906437545702], hi_cap: [0.5, 0.65],
   // 色の研究（2026-11-15）。今のお手本とは別の出どころの本物 167 枚（18 サイト）を主に、場面ごとの色の数字に合わせた値
   // （_work/写ルンです/色の研究_20261115/合わせた記録/値_主はほかの出どころ_p0.json）
@@ -38,7 +38,9 @@ export const P = {
   //   [0-5] 色のない物に足す色（Oklab の a, b。0.004 倍して足す）: 暗い所 a, b／中くらい a, b／明るい所 a, b
   //   [6-8] 鮮やかさの倍率: 暗い所／中くらい／明るい所　[9] 明るい青の色あいの回し（度）　[10] 明るい青の鮮やかさ
   //   [11] 明るい橙の回し　[12] 暗い橙の回し　[13] 緑の回し　[14] 緑の鮮やかさ
-  sep: 1.3, fin: [-3.43, -2.95, -2.02, -3.24, 3.35, -2.46, 1.135, 0.927, 0.555, 5.65, 0.622, 7.1, 19.41, 4.18, 1.252],
+  sep: 1.3, // 2026-12-14 全場面を本物の数字に寄せ直した: 暗い所の緑・青寄りを戻す（頭 3 つ）、明るい所の黄み、明るい青を水色寄りに、緑の濃さ、
+  // [15] 赤〜朱色の回し（度）、[16] 白の上限（紙の白より上を縮める係数。1 で何もしない）、[17] 青の鮮やかさの上限（0 で何もしない）
+  fin: [-0.8, -2.0, -1.8, -3.24, 3.35, -1.5, 1.135, 0.927, 0.555, -8, 0.622, 7.1, 19.41, 4.18, 1.18, -6, 0.55, 0.063],
 };
 // ネガの濃さごとの粒の強さ（濃さ 0〜2.4 を 0.05 刻みにした 49 点。薄い所ほど強く、濃い所（明るい所）は弱い）
 export const GRAIN_SHAPE = Float32Array.of(1.35, 1.3167, 1.2833, 1.25, 1.3429, 1.4357, 1.5286, 1.6214, 1.7143, 1.8071, 1.9, 2.0, 2.1, 2.2, 2.3, 2.4, 2.5, 2.225, 1.95, 1.675, 1.4, 1.2433, 1.0867, 0.93, 0.8845, 0.8391, 0.6833, 0.5, 0.3722, 0.2625, 0.225, 0.1875, 0.15, 0.1481, 0.1462, 0.1444, 0.1425, 0.1406, 0.1388, 0.1369, 0.135, 0.1331, 0.1312, 0.1294, 0.1275, 0.1256, 0.1237, 0.1219, 0.12);
@@ -87,19 +89,24 @@ export const DARK = { floor: 3, print: 0.1 };
 // hi = 元の画の明るい所（上から 5%）を、ちょうどよく写る量の何倍に置くか。
 // lift = 元の画の値をどこまで持ち上げてよいか（元の画の 18% の灰色が、ちょうどよく写る量の何倍までか）。
 // liftMax = 写真屋の機械が、薄いネガを明るく焼く量の上限（log10。ふつうのコマは P.lift_max）。print は DARK と同じ意味
-export const FLASH = { hi: 16, lift: 32, liftMax: 0.3, print: 0.2 };
+// p = フラッシュの写真だけに使う決まり（2026-12-14。本物のフラッシュ 92 枚に寄せた）: 焼きの明るさは上げない、当たった所とそれ以外の差を広げる（flash_g）、隅を落とす（vig）、中くらいの赤みと鮮やかさを抑える（fin）
+export const FLASH = { hi: 16, lift: 32, liftMax: 0.3, print: 0.2,
+  p: { bias: -0.0004220561119493123, flash_g: 1.9, flash_cs: 0.3, flash_up: 0.14, vig: 0.9, sat: 0.7115008110329925,
+    fin: [-0.8, -2.0, -3.8, -3.24, 3.35, -1.5, 1.135, 0.85, 0.555, -8, 0.622, 7.1, 19.41, 4.18, 1.18, -6, 0.55, 0.063] } };
 // スマホのフラッシュ（白い LED）の光の色。昼の光を 1 とした、センサーの色ごとの比（赤・緑・青）。
 // フラッシュの写真は、この光を白として写す（昼の光を白にすると緑がかる）。周りの明かり（電球など）は、その色のまま写る。
 // 端末が決めた白（撮る前の周りの明かりに合っていることがある）にはよらない。値は Xiaomi 17 Ultra のフラッシュの写真 6 枚のまん中
 export const FLASH_WHITE = [0.873, 1, 0.938];
 // センサーがあふれた所の直し（2026-12-13。フラッシュの写真だけ）: 近い物にフラッシュが当たると、センサーがあふれて値が頭打ちになる。
 // あふれた所は本当の色も明るさも分からない（色ごとにあふれる順が違うので、境目は緑や桃色に化ける。端末が決めた白とフラッシュの白がずれていると、面がクリーム色になる）。
-// フィルムは光が多すぎた所が白く抜けるので、あふれに近づくほど色を白へ寄せ、あふれた面が「紙の白」に仕上がるだけ光の量を足す。
-// コマ全体の焼きの明るさは変えない（あふれていない所は、直す前と同じに仕上がる）。
-// from〜to = 白へ寄せ始める量〜寄せ切る量（センサーの色のうち、いちばん大きい色。あふれ = 1）
-// white = あふれた面の仕上がりの明るさ（log10。18% の灰色 = 0）。max = 光の量を足す倍率の上限
-// 2026-12-14 切ってある（from: 0）。白い車体などの広い明るい面まで色が抜けて白黒のようになり、写ルンですの色から外れたため（本人の指摘）。確かめ用に dev から from を入れた時だけ動く
-export const CLIP = { from: 0, to: 0.98, white: 0.68, max: 3 };
+// 直すのは色のにごりだけ。明るさは足さない（足すと、白一色の穴と砂のような縁ができ、写ルンですの色から外れる。2026-12-14 に実物で確かめた）。
+// あふれていない所と、フラッシュでない写真は、直す前と同じに仕上がる。
+// from〜to = 色を引き継ぎ始める量〜引き継ぎ切る量（センサーの色のうち、いちばん大きい色。あふれ = 1）。「本当にあふれた画素」だけに絞る（明るいだけの面は触らない）
+// あふれた所は無色の白にせず、同じコマの「あふれる手前の明るい所」の色（tint）を引き継ぐ（本人：白い車体が白黒のようになった。写ルンですの色味が第一）
+// near = tint を取る明るさの下限（センサーの値）、tintMin = tint のいちばん弱い色の下限（色が濃くなりすぎない）
+// white・max = 光の量を足す仕組みの名残。max = 1 で「足さない」。上げない
+// 2026-12-14 切ってある（from: 0）。試しの途中で、写ルンですの色に合うかをまだ確かめ切れていない。確かめ用に dev から from を入れた時だけ動く
+export const CLIP = { from: 0, to: 0.985, white: 0.68, max: 1, near: 0.4, tintMin: 0.75 };
 // 確かめ用（dev/check.html から値を差し替える。アプリでは空のまま）
 export const TUNE = {};
 const dark = () => ({ ...DARK, ...(TUNE.dark || {}) }), flashOf = () => ({ ...FLASH, ...(TUNE.flash || {}) });
@@ -127,6 +134,7 @@ export function brightOf(small) {
 
 // k = 光の量の倍率。lifted = 光を足した度合い（0 = 本当の光の量のまま。本当の光の量の 6 倍より多く足したコマで 1）
 export function exposureOf(image, flash = false, Q = P) {
+  if (TUNE.p) Q = { ...Q, ...TUNE.p };
   const m = image.meta || {}, even = GRAY / Math.max(image.key || 0.18, 1e-6);
   if (!(image.kind === "raw" && m.iso > 0 && m.shutter > 0 && m.aperture > 0)) return { k: even, lifted: 0 };
   const real = (78 / m.iso) * (CAM.t / m.shutter) * Math.pow(m.aperture / CAM.N, 2) * Math.pow(10, Q.cal);
@@ -137,8 +145,11 @@ export function exposureOf(image, flash = false, Q = P) {
 
 // 写真屋の機械の決まり。光を足したコマだけ、足した度合いに応じて焼きの明るさを変える（境目で仕上がりが急に変わらない）
 export function rules(flash, lifted, Q = P) {
+  if (TUNE.p) Q = { ...Q, ...TUNE.p }; // 試し用: 全部の写真で、決まりの値を差し替える
+  const F = flashOf();
+  if (flash && F.p) Q = { ...Q, ...F.p }; // 試し用: フラッシュの写真だけ、決まりの値を差し替える
   if (!(lifted > 0)) return Q;
-  const F = flashOf(), print = (flash ? F.print : dark().print) * lifted;
+  const print = (flash ? F.print : dark().print) * lifted;
   return { ...Q, bias: Q.bias - print / Q.kd, lift_max: flash ? Q.lift_max + (Math.min(Q.lift_max, F.liftMax) - Q.lift_max) * lifted : Q.lift_max };
 }
 
@@ -197,6 +208,24 @@ export function frameStats(small, sw, sh, cropToSrc, toRgb, k, aspect, exposure 
   const H = new Float32Array(n * 3), M = mixMatrix(Q), kk = k / GRAY, W = new Float32Array(n);
   const r2den = (aspect * aspect) / 4 + 0.25;
   const sum = [0, 0, 0];
+  // あふれる手前の明るい所（センサーの値が clip.near〜clip.from）の色あい。あふれた所はこの色を引き継ぐ
+  const tint = [1, 1, 1];
+  if (clip) {
+    const ts = [0, 0, 0]; let tw = 0;
+    for (let p = 0, m = sw * sh; p < m; p++) {
+      const a0 = small[p * 3], a1 = small[p * 3 + 1], a2 = small[p * 3 + 2];
+      const cm = mul3(clip.toCam, a0, a1, a2), ct = Math.max(cm[0], cm[1], cm[2]);
+      if (ct < clip.near || ct >= clip.from) continue;
+      const r = mul3(toRgb, a0, a1, a2), top = Math.max(r[0], r[1], r[2]);
+      if (!(top > 0)) continue;
+      for (let c = 0; c < 3; c++) ts[c] += Math.max(r[c], 0) / top * ct;
+      tw += ct;
+    }
+    if (tw > 0) {
+      const conf = clamp(tw / (sw * sh) / 0.01, 0, 1), mx = Math.max(ts[0], ts[1], ts[2]); // 手前の明るい所が画面の 1% より少ない時は、その分だけ無色に近づける
+      for (let c = 0; c < 3; c++) tint[c] = 1 + (Math.max(ts[c] / mx, clip.tintMin) - 1) * conf;
+    }
+  }
   for (let j = 0; j < GH; j++) {
     for (let i = 0; i < GW; i++) {
       const u = (i + 0.5) / GW, v = (j + 0.5) / GH;
@@ -209,7 +238,7 @@ export function frameStats(small, sw, sh, cropToSrc, toRgb, k, aspect, exposure 
       if (clip) {
         const cm = mul3(clip.toCam, ap0[0], ap0[1], ap0[2]), w = smooth(clip.from, clip.to, Math.max(cm[0], cm[1], cm[2]));
         const top = Math.max(rgb[0], rgb[1], rgb[2]);
-        for (let c = 0; c < 3; c++) rgb[c] += (top - rgb[c]) * w;
+        for (let c = 0; c < 3; c++) rgb[c] += (top * tint[c] - rgb[c]) * w;
         W[j * GW + i] = w;
       }
       if (Q.zf) rgb[2] = Math.max(rgb[2], Q.zf * (0.01773 * rgb[0] + 0.10948 * rgb[1] + 0.87296 * rgb[2]));
@@ -279,5 +308,8 @@ export function frameStats(small, sw, sh, cropToSrc, toRgb, k, aspect, exposure 
     const w1 = mul3(toRgb, 1, 1, 1), top = Math.max(w1[0], w1[1], w1[2]) * kk;
     boost = clamp(Math.pow(10, clip.white - (lumOf([top + flare[0], top + flare[1], top + flare[2]]).l - shift)), 1, clip.max);
   }
-  return { flare, gain, offset: [0, 1, 2].map((c) => -print - col[c] + warm[c]), shift, col, key, mean, p5, p95, p99, sat, boost, sep, ov, crot: (Q.rot_cast ? Q.rot_cast[0] : 0) * cast };
+  // 試し用（flash_g）: いちばん明るい所（上位 1%）はそのままに、それより暗い所ほど暗くする（周りの明かりを拾わない本物のフラッシュの写りに寄せる）
+  // flash_up: 全体を明るく焼く量（log10）。flash_cs: 明暗を広げた分、色の差は広げない度合い（1 で明るさだけ広げる）
+  const fg = Q.flash_g || 1, pivot = (p99 - floor) * gain * (1 - fg) + (Q.flash_up || 0), sepF = sep / Math.pow(fg, Q.flash_cs || 0);
+  return { flare, gain: gain * fg, offset: [0, 1, 2].map((c) => -print - col[c] + warm[c] + pivot), shift, col, key, mean, p5, p95, p99, sat, boost, tint, sep: sepF, vig: Q.vig, fin: Q.fin, psat: Q.sat, rngd: Q.flash_rng || null, ov, crot: (Q.rot_cast ? Q.rot_cast[0] : 0) * cast };
 }
