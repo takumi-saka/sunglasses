@@ -106,11 +106,15 @@ final class CameraController {
     private static final int ONCE_ISO = 1600;
     private static final long ONCE_EXPOSURE = 16_666_667L;
     // 近い物ほどライトが強く当たる（距離の 2 乗に反比例）ので、ピントが 1m より近い時は明るさを下げる（2026-12-13）。
-    // 下げる量 = (ピントの距離 ÷ 1m) の ONCE_NEAR_POWER 乗。2 乗なら 1m の物と同じ明るさになる。
-    // 1.5 乗は、近い物を少し明るめに残す（30cm で約 1.8 倍、20cm で約 2.2 倍）。写ルンですらしい白さは残し、センサーがあふれて白が濁るのを避ける。
-    // 真っ暗にしないよう、下げるのは ONCE_NEAR_MIN 倍まで。ピントが合っていない時と、距離の単位が当てにならないカメラでは下げない
-    private static final double ONCE_NEAR_POWER = 1.5;
-    private static final double ONCE_NEAR_MIN = 1.0 / 16;
+    // 下げる量 = (ピントの距離 ÷ 1m) の ONCE_NEAR_POWER 乗。2 乗で、近い物も 1m の物と同じ明るさになる（30cm で約 1/11、50cm で 1/4）。
+    // 1.5 乗だった時は近い物が 1.4〜1.8 倍明るく残り、皿や白い面でセンサーがあふれた。あふれた所は現像では戻せないので 2 乗にした（2026-12-14）。
+    // 下げるのは ONCE_NEAR_MIN 倍まで（10cm ぶん）。
+    // ピントが合っていない時・距離の単位が当てにならないカメラでも下げる（暗い所はピントが迷いやすく、下げないと近い物が 10 倍の光であふれる）。
+    // ただし距離が外れているかもしれないので、その時は ONCE_NEAR_MIN_UNSURE 倍まで。暗く写るぶんは現像で持ち上げられるが、あふれた白は戻らない。
+    // 実機の生データでは、1m 用の明るさのままなら一番明るい所でも上限の 4 割。2.5 倍を超えるとあふれ始める。1/16 なら 20cm まであふれない
+    private static final double ONCE_NEAR_POWER = 2.0;
+    private static final double ONCE_NEAR_MIN = 1.0 / 100;
+    private static final double ONCE_NEAR_MIN_UNSURE = 1.0 / 16;
     private static final long FLASH_MAX_EXPOSURE = 33_333_333L; // ライトをつけたまま撮る時のシャッターは 1/30 秒より長くしない
     private boolean hasFlash, flashBusy, strobe;
     private int torchMax;
@@ -925,7 +929,7 @@ final class CameraController {
 
     // 予備の発光なしで、決めた明るさのまま 1 回だけ光らせて撮る（写ルンですの光り方）。
     // 明るさ（感度 × シャッター）は ONCE_ISO・ONCE_EXPOSURE の決め打ち。スマホのライトで 1m くらいの物がちょうどよく写る量。
-    // ピントが 1m より近い時だけ、近さの分を下げる（ONCE_NEAR_POWER）。
+    // ピントが 1m より近い時だけ、近さの分を下げる（ONCE_NEAR_POWER）。ピントが合っていない時も下げる（ONCE_NEAR_MIN_UNSURE まで）。
     // 周りが明るい時は、周りの光だけで白く飛ばないように、撮る画面の自動の明るさの 0.7 倍までに抑える
     private void shootOnce(double ev) {
         try {
@@ -940,7 +944,7 @@ final class CameraController {
             boolean focused = manFocus != null || (afs != null && (afs == CameraMetadata.CONTROL_AF_STATE_PASSIVE_FOCUSED || afs == CameraMetadata.CONTROL_AF_STATE_FOCUSED_LOCKED));
             boolean inMeters = cal != null && cal != CameraMetadata.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_UNCALIBRATED;
             double near = 1;
-            if (fd != null && fd > 1f && focused && inMeters) near = Math.max(ONCE_NEAR_MIN, Math.pow(1.0 / fd, ONCE_NEAR_POWER));
+            if (fd != null && fd > 1f) near = Math.max(focused && inMeters ? ONCE_NEAR_MIN : ONCE_NEAR_MIN_UNSURE, Math.pow(1.0 / fd, ONCE_NEAR_POWER));
             amount *= near;
             Long et = lastPreview == null ? null : lastPreview.get(CaptureResult.SENSOR_EXPOSURE_TIME);
             Integer iso = lastPreview == null ? null : lastPreview.get(CaptureResult.SENSOR_SENSITIVITY);
