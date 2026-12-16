@@ -606,6 +606,11 @@ uniform vec3 uRange;
 uniform vec3 uPaper;      // s, e0, nu
 uniform float uSat;
 uniform float uSep;       // ネガの上での色の分かれ方の倍率（1 でそのまま）
+uniform float uHueRef;    // 色あいの元にする色の、色の差の倍率（ネガに入る前の光の比に戻す値）
+uniform vec3 uVivid;      // 鮮やかな物だけ色を濃くする（x = 足す倍率、y〜z = 効き始め〜効き切る、元の色の濃さ）。木や肌のようなふつうの色は変えない
+uniform vec3 uHueTop;     // x = センサーがあふれる高さ（ネガに入る光、log10）、y〜z = その何桁手前から色あいの取り直しをやめるか。あふれた白に、白合わせの桃色を戻さないため
+uniform vec4 uVividBand;  // 鮮やかさを足す色あいの窓（度、-180〜180。x〜y で効き始め、z〜w で切れる）。赤だけに足す。緑・青・紫まで足すと本物より派手になる
+uniform float uHueKeep;   // 色あいを、印画紙の曲線を通る前の色から取る割合（0 でそのまま。明るさで色あいが割れるのを防ぐ）
 uniform int uFinOn;
 uniform float uFin[18];   // 色の仕上げの値（並びは utsurun.js の P.fin の説明）
 uniform vec3 uCastRot;    // 色かぶりの強いコマで、暗い所〜中くらいの所の赤茶色を黄の方へ回す [角度（度）, ここより暗い所は全部回す明るさ, ここより明るい所は回さない明るさ]（utsurun.js の P.rot_cast）
@@ -642,6 +647,22 @@ vec3 finishColor(vec3 lin) {
   vec3 lms = OK_M2I * vec3(L2, C2 * cos(h2), C2 * sin(h2));
   return clamp(OK_M1I * (lms * lms * lms), 0.0, 1.0);
 }
+// 色あいの保ち: 印画紙の曲線は色の層ごとにかかるので、同じ色の物でも暗い所は赤へ、明るい所は黄へ割れる（本物の写真には無い）。
+// 明るさと鮮やかさは曲線を通ったあとの値のまま、色あいだけを曲線の前の色（層の差 de を、曲線のまん中の傾きで焼いた色）から取る
+vec3 keepHue(vec3 lin, vec3 de) {
+  vec3 lab = OK_M2 * pow(max(OK_M1 * lin, 0.0), vec3(1.0 / 3.0));
+  vec3 lr = OK_M2 * pow(max(OK_M1 * exp(uHueRef * LN10 * de), 0.0), vec3(1.0 / 3.0));
+  float C = length(lab.yz), Cr = length(lr.yz);
+  if (C < 1e-6 || Cr < 1e-6) return lin;
+  vec2 d0 = lab.yz / C, d1 = lr.yz / Cr;
+  if (dot(d0, d1) < -0.8) return lin;
+  vec2 d = normalize(mix(d0, d1, uHueKeep * sst(0.0, 0.02, Cr)));
+  float hd = degrees(atan(d1.y, d1.x));
+  float on = sst(uVividBand.x, uVividBand.y, hd) * (1.0 - sst(uVividBand.z, uVividBand.w, hd));
+  C *= 1.0 + uVivid.x * sst(uVivid.y, uVivid.z, Cr) * on;
+  vec3 lms = OK_M2I * vec3(lab.x, C * d);
+  return clamp(OK_M1I * (lms * lms * lms), 0.0, 1.0);
+}
 void main() {
   vec2 c = (uToCrop * vec3(vUv, 1.0)).xy - 0.5;
   float r2 = dot(c * c, uR2);
@@ -672,6 +693,12 @@ void main() {
   vec3 R = exp(-Dp * LN10);
   float Y = dot(R, vec3(0.2126, 0.7152, 0.0722));
   R = clamp(Y + (R - Y) * uSat, 0.0, 1.0);
+  if (uHueKeep > 0.0) {
+    // 色あいの元は、ネガに入る前の光の比（足元や曲線で色が動く前）に、写真屋の色合わせを足した物
+    vec3 xr = x + uOffset / uGain;
+    float kh = 1.0 - sst(uHueTop.x - uHueTop.y, uHueTop.x - uHueTop.z, (x.r + x.g + x.b) / 3.0);
+    if (kh > 0.0) R = mix(R, keepHue(R, xr - (xr.r + xr.g + xr.b) / 3.0), kh);
+  }
   if (uFinOn == 1) R = finishColor(R);
   o = vec4(l2s(R), 1.0);
 }`);

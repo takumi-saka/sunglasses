@@ -25,6 +25,7 @@
       // 確かめ用: 写ルンですの画角の切り抜き（utsCrop = 撮ったレンズの焦点距離 ÷ 32。1 なら縦横の比だけ）
       for (const n of Object.keys(UT.TUNE)) delete UT.TUNE[n];
       Object.assign(UT.TUNE, m.tune || {});
+      UT.setFilmLook(m.look || "new"); // 確かめでは、指定が無ければ新しい写り（"look":"old" で前の写り）
       // 確かめ用: 写ルンですの決まり（UT.P）の値を、描き方ごとに差し替える
       if (!window.__P0) window.__P0 = { ...UT.P };
       Object.assign(UT.P, window.__P0, m.P || {});

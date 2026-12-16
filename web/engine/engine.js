@@ -638,7 +638,7 @@ export class Engine {
   // ---------- 写ルンです（2026-11-15。式は utsurun.js）----------
   // コマごとに 1 回だけ決める量（光の量の倍率・白の直し・写真屋の機械の合わせ）。切り抜きと露出のつまみが同じなら作り直さない
   _utsFrame(aspect) {
-    const P = this.params, im = this.image, flash = !!P.flash, key = JSON.stringify([P.crop, P.exposure, aspect.toFixed(4), flash]);
+    const P = this.params, im = this.image, flash = !!P.flash, key = JSON.stringify([P.crop, P.exposure, aspect.toFixed(4), flash, flash && UT.filmLook()]);
     if (this.utsCache && this.utsCache.key === key) return this.utsCache;
     // フラッシュの写真は、フラッシュの光を白として写す
     const toRgb = UT.toDaylightSrgb(im.meta && im.meta.light, this.ap0ToSrgb, flash ? UT.FLASH_WHITE : undefined), { k, lifted } = UT.exposureOf(im, flash);
@@ -701,7 +701,7 @@ export class Engine {
       uFilm: [F.x0, F.toe, F.dmax, F.xgray], uGrainOn: noise ? 1 : 0,
       uGrain: [sigma, Math.sqrt(gy) / norm, Math.sqrt(Math.max(gz, 0)) / norm], uGrainShape: UT.GRAIN_SHAPE,
       uGain: f.gain, uOffset: f.offset, uRange: [Q.range + Q.rng_rb[0] + (f.rngd ? f.rngd[0] : 0), Q.range + (f.rngd ? f.rngd[1] : 0), Q.range + Q.rng_rb[1] + (f.rngd ? f.rngd[2] : 0)],
-      uPaper: [Q.s, Q.e0, Q.nu], uSat: f.psat ?? Q.sat, uSep: f.sep ?? Q.sep ?? 1, uCastRot: [f.crot || 0, Q.rot_cast ? Q.rot_cast[1] : 2, Q.rot_cast ? Q.rot_cast[2] : 3],
+      uPaper: [Q.s, Q.e0, Q.nu], uSat: f.psat ?? Q.sat, uSep: f.sep ?? Q.sep ?? 1, uHueKeep: f.hkeep || 0, uHueRef: f.href || 1, uVivid: f.vivid || [0, 0.11, 0.2], uHueTop: [Math.log10(f.k / UT.GRAY) + F.xgray, ...(f.hfade || [-100, -101])], uVividBand: f.vband || [-400, -399, 400, 401], uCastRot: [f.crot || 0, Q.rot_cast ? Q.rot_cast[1] : 2, Q.rot_cast ? Q.rot_cast[2] : 3],
       uFinOn: Q.fin ? 1 : 0, uFin: (f => f.concat([0, 1, 0].slice(f.length - 15)))(f.fin || Q.fin || [0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 0, 1]),   // 16・17 番目（赤の回し・白の上限）が無ければ「何もしない」値を足す
     });
     this._release([A, B, noise]);

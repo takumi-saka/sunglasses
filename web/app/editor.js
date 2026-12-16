@@ -4,7 +4,7 @@
 import { defaultParams, lookParams, lookState, sunCoreOf, sunGainOf, SOLO_CORES, SUN_CORES } from "../engine/engine.js";
 import { readDepth } from "../engine/depth.js";
 import { shotInfo } from "../engine/exif.js";
-import { UTSURUN_CORE } from "../engine/utsurun.js";
+import { UTSURUN_CORE, filmLook, setFilmLook } from "../engine/utsurun.js";
 import * as bridge from "./bridge.js";
 import { cropForAspect, panCrop, rotateCrop, zoomCrop } from "./crop.js";
 import { curveEditor } from "./curve.js";
@@ -683,11 +683,20 @@ export class Editor {
       bridge.haptic("tick");
       redraw();
     };
+    const setLook = (v) => {
+      if (filmLook() === v) return;
+      setFilmLook(v);
+      bridge.haptic("tick");
+      this.engine.requestRender();
+      redraw();
+    };
     const line = (name, ...kids) => h("div", { class: "ed-row" }, h("span", { class: "ed-row-k" }, name), ...kids);
     const clip = pref("clipboard");
     const tail = [
       h("div", { class: "ed-ln" }),
       line(L("Camera", "現像"), this.words([["Sunglasses", !st.film, () => st.film && setFilm(false)], ["写ルンです", st.film, () => !st.film && setFilm(true)]])),
+      // 写ルンですのフラッシュの写り（2026-12-15）: 直す前の写りと、新しい写りを選べる。どの写真にも同じ選びが効く（写真ごとではない）
+      ...(st.film ? [line(L("Flash look", "フラッシュの写り"), this.words([["前の写り", filmLook() === "old", () => setLook("old")], ["新しい写り", filmLook() === "new", () => setLook("new")]]))] : []),
       line(L("Edits", "設定"), this.words([
         [L("Copy", "コピー"), false, () => {
           const { crop, focus, ...rest } = clone(this.params); // ピントの位置は写真ごとなので、切り抜きと同じく持ち出さない

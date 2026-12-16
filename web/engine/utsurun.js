@@ -89,10 +89,13 @@ export const DARK = { floor: 3, print: 0.1 };
 // hi = 元の画の明るい所（上から 5%）を、ちょうどよく写る量の何倍に置くか。
 // lift = 元の画の値をどこまで持ち上げてよいか（元の画の 18% の灰色が、ちょうどよく写る量の何倍までか）。
 // liftMax = 写真屋の機械が、薄いネガを明るく焼く量の上限（log10。ふつうのコマは P.lift_max）。print は DARK と同じ意味
-// p = フラッシュの写真だけに使う決まり（2026-12-14。本物のフラッシュ 92 枚に寄せた）: 焼きの明るさは上げない、当たった所とそれ以外の差を広げる（flash_g）、隅を落とす（vig）、中くらいの赤みと鮮やかさを抑える（fin）
+// p = フラッシュの写真だけに使う決まり（2026-12-15。本当にフラッシュをたいた生データ 22 枚を、本物のフラッシュ 92 枚の数字に寄せ直した）:
+//     当たった所とそれ以外の差を少し広げる（flash_g。大きいと実機の近いフラッシュで黒つぶれと濃い赤になる）、色の差は広げない（flash_cs）、
+//     隅を落とす（vig）、影・明るい所の色かぶりを本物のまん中に合わせる（fin の 1・4・5 番）、
+//     色あいを明るさで割らない（hue_keep。木目の赤い段々を防ぐ）、赤の鮮やかな物だけ色を濃くする（vivid。本物の赤の濃さに合わせる。効かせる色あいは vivid_band の窓。緑・青・紫・木や肌の橙には足さない）、センサーがあふれる手前からは色あいの取り直しをやめる（hue_fade。あふれた白に桃色を戻さない）、影を少し緑へ（fin の 0 番）
 export const FLASH = { hi: 16, lift: 32, liftMax: 0.3, print: 0.2,
-  p: { bias: -0.0004220561119493123, flash_g: 1.9, flash_cs: 0.3, flash_up: 0.14, vig: 0.9, sat: 0.7115008110329925,
-    fin: [-0.8, -2.0, -3.8, -3.24, 3.35, -1.5, 1.135, 0.85, 0.555, -8, 0.622, 7.1, 19.41, 4.18, 1.18, -6, 0.55, 0.063] } };
+  p: { bias: -0.0004220561119493123, flash_g: 1.3, flash_cs: 0, flash_up: 0.02, vig: 1.2, sat: 0.6, hue_keep: 1, hue_fade: [0.6, 0.25], vivid: [0.6, 0.11, 0.2], vivid_band: [-30, -10, 35, 50],
+    fin: [-3, -0.5, -3.8, -3.24, -0.5, 0, 1.135, 0.85, 1.0, -8, 0.622, 0, 0, 4.18, 1.18, 0, 0.55, 0.063] } };
 // スマホのフラッシュ（白い LED）の光の色。昼の光を 1 とした、センサーの色ごとの比（赤・緑・青）。
 // フラッシュの写真は、この光を白として写す（昼の光を白にすると緑がかる）。周りの明かり（電球など）は、その色のまま写る。
 // 端末が決めた白（撮る前の周りの明かりに合っていることがある）にはよらない。値は Xiaomi 17 Ultra のフラッシュの写真 6 枚のまん中
@@ -108,8 +111,19 @@ export const FLASH_WHITE = [0.873, 1, 0.938];
 // 2026-12-14 切ってある（from: 0）。試しの途中で、写ルンですの色に合うかをまだ確かめ切れていない。確かめ用に dev から from を入れた時だけ動く
 export const CLIP = { from: 0, to: 0.985, white: 0.68, max: 1, near: 0.4, tintMin: 0.75 };
 // 確かめ用（dev/check.html から値を差し替える。アプリでは空のまま）
+// 前の写り（2026-12-14 のフラッシュの決まり。2026-12-15 の直しの前）。アプリで「前の写り」を選んだ時だけ使う。フラッシュなしの写りは、どちらを選んでも同じ
+export const FLASH_P_OLD = { bias: -0.0004220561119493123, flash_g: 1.9, flash_cs: 0.3, flash_up: 0.14, vig: 0.9, sat: 0.7115008110329925,
+  fin: [-0.8, -2.0, -3.8, -3.24, 3.35, -1.5, 1.135, 0.85, 0.555, -8, 0.622, 7.1, 19.41, 4.18, 1.18, -6, 0.55, 0.063] };
+// アプリでは、選んでいない間は「前の写り」（出先で写りが急に変わらないように）。確かめの道具（dev/check.html）は、指定が無ければ新しい写りに切り替えてから描く
+let OLD_LOOK = false;
+try { OLD_LOOK = JSON.parse(localStorage.getItem("sg:filmLook")) !== "new"; } catch {}
+export const filmLook = () => (OLD_LOOK ? "old" : "new");
+export function setFilmLook(v) {
+  OLD_LOOK = v !== "new";
+  try { localStorage.setItem("sg:filmLook", JSON.stringify(OLD_LOOK ? "old" : "new")); } catch {}
+}
 export const TUNE = {};
-const dark = () => ({ ...DARK, ...(TUNE.dark || {}) }), flashOf = () => ({ ...FLASH, ...(TUNE.flash || {}) });
+const dark = () => ({ ...DARK, ...(TUNE.dark || {}) }), flashOf = () => ({ ...FLASH, ...(OLD_LOOK ? { p: FLASH_P_OLD } : {}), ...(TUNE.flash || {}) });
 // あふれた所の直しに使う量。toCam = 元の画（AP0）→ センサーの色。フラッシュの写真でなければ null（何もしない）
 export function clipOf(light, ap0ToSrgb, flash) {
   const C = { ...CLIP, ...(TUNE.clip || {}) };
@@ -311,5 +325,5 @@ export function frameStats(small, sw, sh, cropToSrc, toRgb, k, aspect, exposure 
   // 試し用（flash_g）: いちばん明るい所（上位 1%）はそのままに、それより暗い所ほど暗くする（周りの明かりを拾わない本物のフラッシュの写りに寄せる）
   // flash_up: 全体を明るく焼く量（log10）。flash_cs: 明暗を広げた分、色の差は広げない度合い（1 で明るさだけ広げる）
   const fg = Q.flash_g || 1, pivot = (p99 - floor) * gain * (1 - fg) + (Q.flash_up || 0), sepF = sep / Math.pow(fg, Q.flash_cs || 0);
-  return { flare, gain: gain * fg, offset: [0, 1, 2].map((c) => -print - col[c] + warm[c] + pivot), shift, col, key, mean, p5, p95, p99, sat, boost, tint, sep: sepF, vig: Q.vig, fin: Q.fin, psat: Q.sat, rngd: Q.flash_rng || null, ov, crot: (Q.rot_cast ? Q.rot_cast[0] : 0) * cast };
+  return { flare, gain: gain * fg, offset: [0, 1, 2].map((c) => -print - col[c] + warm[c] + pivot), shift, col, key, mean, p5, p95, p99, sat, boost, tint, sep: sepF, hkeep: Q.hue_keep || 0, href: Q.hue_ref ?? 1, vivid: Q.vivid || null, vband: Q.vivid_band || null, hfade: Q.hue_fade || null, vig: Q.vig, fin: Q.fin, psat: Q.sat, rngd: Q.flash_rng || null, ov, crot: (Q.rot_cast ? Q.rot_cast[0] : 0) * cast };
 }
