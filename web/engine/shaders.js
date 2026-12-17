@@ -497,6 +497,16 @@ void main() {
   o = vec4(c, 1.0);
 }`);
 
+// 同じ。4 つ目の枠に「緑が上限を何倍超えたか」を載せる（1 = 超えていない）。3 色は FS_RAW2F と 1 画素も変えない
+export const FS_RAW2F_OVER = fs(`
+uniform usampler2D uRaw;
+uniform sampler2D uOver;
+void main() {
+  uvec3 v = texelFetch(uRaw, ivec2(gl_FragCoord.xy), 0).rgb;
+  float q = texture(uOver, gl_FragCoord.xy / vec2(textureSize(uRaw, 0))).r;
+  o = vec4(vec3(v) / 65535.0, exp2(2.0 * q));
+}`);
+
 // ---------- 写ルンです（2026-11-15。式は utsurun.js の冒頭と _work/写ルンです/scripts/utsurun.py）----------
 // 元の画（AP0、端末が決めた白）→ フィルムに当たる光の量（昼の光の白の sRGB の原色。18% の灰色がちょうどよく写る量 = 1）
 export const FS_UTS_EXPOSE = fs(`
@@ -505,6 +515,10 @@ uniform mat3 uXf;
 uniform mat3 uToRgb;
 uniform float uK;
 uniform float uZf;          // 青い層の床（utsurun.js の P.zf）
+uniform float uOver;        // 緑が上限を超えた所の光を戻す強さ（utsurun.js の OVER。0 = 戻さない）
+uniform float uOverTint;    // 戻す時に、その場所の本当の色あいをどれだけ戻すか（0 = 無色のまま、1 = 見積もったまま）
+uniform sampler2D uOverMap; // 赤・青が上限を何倍超えたか（wasm/raw.cpp の tintMap。値 = log2(倍率) ÷ 2）
+uniform mat3 uOverCam;      // 元の画 → センサーの色（白を合わせたあと。あふれる量 = 1）
 uniform mat3 uToCam;        // 元の画 → センサーの色（端末が決めた白。センサーがあふれる量 = 1）
 uniform vec3 uTint;        // あふれた所が引き継ぐ色あい（同じコマの、あふれる手前の明るい所の色）
 uniform vec3 uClip;         // センサーがあふれた所の直し（utsurun.js の CLIP）。x = 始まり（0 なら何もしない）、y = 終わり、z = 光を何倍と見るか
@@ -527,6 +541,21 @@ void main() {
     v = mix(v, uTint * max(v.r, max(v.g, v.b)), w) * (1.0 + (uClip.z - 1.0) * w);
   }
   v.b = max(v.b, uZf * dot(v, vec3(0.01773, 0.10948, 0.87296)));
+  float over = texture(uSrc, uv).a;
+  if (uOver > 0.0) {
+    // 赤・青は白の倍率を掛けたあと緑より先に切られる。3 色とも「切られる前の値」へ戻す（uOverTint 0 = 緑の分だけ無色で戻す）
+    vec2 rb = uOverTint > 0.0 ? exp2(2.0 * texture(uOverMap, uv).rg) : vec2(1.0);
+    if (over > 1.0 || rb.x > 1.0 || rb.y > 1.0) {
+      float e = pow(over, uOver);
+      if (uOverTint > 0.0) {
+        vec3 cam = uOverCam * ap0;
+        vec2 f = e * pow(max(pow(rb, vec2(uOver)) / e, vec2(1e-3)), vec2(uOverTint));
+        vec3 cam2 = cam * vec3(max(f.x, 1.0), e, max(f.y, 1.0));
+        v = uToRgb * (ap0 + inverse(uOverCam) * (cam2 - cam));
+        v.b = max(v.b, uZf * dot(v, vec3(0.01773, 0.10948, 0.87296)));
+      } else v *= e;
+    }
+  }
   o = vec4(max(v, 0.0) * uK, 1.0);
 }`);
 
@@ -612,7 +641,7 @@ uniform vec3 uHueTop;     // x = センサーがあふれる高さ（ネガに�
 uniform vec4 uVividBand;  // 鮮やかさを足す色あいの窓（度、-180〜180。x〜y で効き始め、z〜w で切れる）。赤だけに足す。緑・青・紫まで足すと本物より派手になる
 uniform float uHueKeep;   // 色あいを、印画紙の曲線を通る前の色から取る割合（0 でそのまま。明るさで色あいが割れるのを防ぐ）
 uniform int uFinOn;
-uniform float uFin[18];   // 色の仕上げの値（並びは utsurun.js の P.fin の説明）
+uniform float uFin[20];   // 色の仕上げの値（並びは utsurun.js の P.fin の説明）
 uniform vec3 uCastRot;    // 色かぶりの強いコマで、暗い所〜中くらいの所の赤茶色を黄の方へ回す [角度（度）, ここより暗い所は全部回す明るさ, ここより明るい所は回さない明るさ]（utsurun.js の P.rot_cast）
 const float LN10 = 2.302585092994046;
 // Oklab（線形 sRGB との行き来）
@@ -639,6 +668,10 @@ vec3 finishColor(vec3 lin) {
   float hh = h > 180.0 ? h - 360.0 : h;
   float wred = sst(-20.0, 0.0, hh) * (1.0 - sst(30.0, 50.0, hh));   // 赤〜朱色（uFin[15] で回す）
   float wcast = sst(10.0, 35.0, hh) * (1.0 - sst(70.0, 110.0, hh)) * (1.0 - sst(uCastRot.y, uCastRot.z, L));
+  // 明るくて色のうすい暖色（あふれかけた肌など）の色あいを、本物の写ルンですの色あい uFin[19] へ寄せる（uFin[18] = 強さ。0 で何もしない）。
+  // 印画紙の曲線は明るさで色あいを桃と黄に割るが、本物の明るい暖色は明るさが変わっても色あいがほぼ同じ（2026-12-16 の測り直し）
+  float wskin = sst(-30.0, -10.0, hh) * (1.0 - sst(95.0, 120.0, hh)) * sst(0.60, 0.72, L) * sst(0.01, 0.025, C) * (1.0 - sst(0.07, 0.12, C));
+  h += uFin[18] * wskin * (uFin[19] + 13.0 * sst(0.84, 0.96, L) - hh);   // いちばん明るい所は本物も少し黄色寄り
   float h2 = radians(h + uFin[9] * wblue * bright + uFin[11] * wwarm * bright + uFin[12] * wwarm * dark + uFin[13] * wgreen + uFin[15] * wred + uCastRot.x * wcast);
   float k = uFin[6] * wd + uFin[7] * wm + uFin[8] * wb;
   float C2 = C * k * (1.0 + (uFin[10] - 1.0) * wblue * sst(0.45, 0.75, L)) * (1.0 + (uFin[14] - 1.0) * wgreen);

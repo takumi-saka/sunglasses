@@ -35,6 +35,11 @@ self.onmessage = async (e) => {
         const s = shotInfo(bytes);
         for (const k of ["iso", "shutter", "aperture"]) if (!(meta[k] > 0) && s[k] > 0) meta[k] = s[k];
       }
+      // 緑が上限を超えた量の地図（フラッシュの白い板の陰影を戻すのに使う。無ければ null）
+      const op = M._sg_over(), ow = M._sg_over_w(), oh = M._sg_over_h();
+      const over = op && cmd !== "thumb" ? M.HEAPU8.slice(op, op + ow * oh) : null;
+      const tp2 = M._sg_tint(), tw2 = M._sg_tint_w(), th2 = M._sg_tint_h();
+      const tint = over && tp2 ? M.HEAPU8.slice(tp2, tp2 + tw2 * th2 * 2) : null;
       M._sg_close();
       if (cmd === "thumb") {
         // 一覧の小さな画: 長い辺を size に縮めた光の量の画（0〜1 の浮動小数点）と、露光量の自動合わせ用の値
@@ -46,7 +51,7 @@ self.onmessage = async (e) => {
         return;
       }
       const { small, sw, sh, key } = makeSmall(pixels, w, h);
-      self.postMessage({ id, stage: "done", pixels, w, h, meta, small, sw, sh, key }, [pixels.buffer, small.buffer]);
+      self.postMessage({ id, stage: "done", pixels, w, h, meta, small, sw, sh, key, over, ow, oh, tint, tw: tw2, th: th2 }, over ? [pixels.buffer, small.buffer, over.buffer] : [pixels.buffer, small.buffer]);
     } finally {
       M._free(p);
     }

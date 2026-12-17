@@ -163,7 +163,7 @@ export class Engine {
     gl.getExtension("OES_texture_float_linear");
     this.vao = gl.createVertexArray();
     const fs = {
-      raw2f: S.FS_RAW2F, jpeg2f: S.FS_JPEG2F, develop: S.FS_DEVELOP, blur: S.FS_BLUR, copy: S.FS_COPY, nr: S.FS_NR,
+      raw2f: S.FS_RAW2F, raw2fOver: S.FS_RAW2F_OVER, jpeg2f: S.FS_JPEG2F, develop: S.FS_DEVELOP, blur: S.FS_BLUR, copy: S.FS_COPY, nr: S.FS_NR,
       texture: S.FS_TEXTURE, clarity: S.FS_CLARITY, sharpen: S.FS_SHARPEN, noise: S.FS_NOISE, finish: S.FS_FINISH,
       halSrc: S.FS_HAL_SRC, halAdd: S.FS_HAL_ADD, bloomSrc: S.FS_BLOOM_SRC, final: S.FS_FINAL,
       bokehPre: S.FS_BOKEH_PRE, bokehTile: S.FS_BOKEH_TILE, bokehDilate: S.FS_BOKEH_DILATE, bokeh: S.FS_BOKEH, bokehMix: S.FS_BOKEH_MIX,
@@ -328,8 +328,27 @@ export class Engine {
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 2);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB16UI, d.w, d.h, 0, gl.RGB_INTEGER, gl.UNSIGNED_SHORT, d.pixels);
     for (const [p, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST]]) gl.texParameteri(gl.TEXTURE_2D, p, v);
-    this._makeSource(d.w, d.h, "raw2f", { uRaw: t });
+    let ot = null;
+    if (this.overTint) gl.deleteTexture(this.overTint);
+    this.overTint = null;
+    if (d.over && d.ow > 0 && d.oh > 0) {
+      ot = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, ot);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, d.ow, d.oh, 0, gl.RED, gl.UNSIGNED_BYTE, d.over);
+      for (const [p, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, p, v);
+    }
+    if (ot) this._makeSource(d.w, d.h, "raw2fOver", { uRaw: t, uOver: ot });
+    else this._makeSource(d.w, d.h, "raw2f", { uRaw: t });
     gl.deleteTexture(t);
+    if (ot) gl.deleteTexture(ot);
+    if (ot && d.tint && d.tw > 0 && d.th > 0) {
+      const tt = (this.overTint = gl.createTexture());
+      gl.bindTexture(gl.TEXTURE_2D, tt);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, d.tw, d.th, 0, gl.RG, gl.UNSIGNED_BYTE, d.tint);
+      for (const [p, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, p, v);
+    }
     this._setImage({ kind: "raw", w: d.w, h: d.h, meta: d.meta, small: d.small, key: d.key });
     return this.image;
   }
@@ -638,13 +657,13 @@ export class Engine {
   // ---------- 写ルンです（2026-11-15。式は utsurun.js）----------
   // コマごとに 1 回だけ決める量（光の量の倍率・白の直し・写真屋の機械の合わせ）。切り抜きと露出のつまみが同じなら作り直さない
   _utsFrame(aspect) {
-    const P = this.params, im = this.image, flash = !!P.flash, key = JSON.stringify([P.crop, P.exposure, aspect.toFixed(4), flash, flash && UT.filmLook()]);
+    const P = this.params, im = this.image, flash = !!P.flash, key = JSON.stringify([P.crop, P.exposure, aspect.toFixed(4), flash, UT.filmLook()]);
     if (this.utsCache && this.utsCache.key === key) return this.utsCache;
     // フラッシュの写真は、フラッシュの光を白として写す
     const toRgb = UT.toDaylightSrgb(im.meta && im.meta.light, this.ap0ToSrgb, flash ? UT.FLASH_WHITE : undefined), { k, lifted } = UT.exposureOf(im, flash);
     const clip = UT.clipOf(im.meta && im.meta.light, this.ap0ToSrgb, flash);
     const st = UT.frameStats(im.small, 160, Math.round(im.small.length / 480), this._cropToSrc(), toRgb, k, aspect, P.exposure, UT.rules(flash, lifted), clip);
-    this.utsCache = { key, toRgb, k, lifted, clip, nr: UT.noiseAmount(im.meta), nrSigma: UT.noiseSigma(im.meta, k), ...st };
+    this.utsCache = { key, toRgb, k, lifted, clip, over: UT.overOf(flash, im.kind === "raw" && this.overTint ? im.meta && im.meta.light : null, this.ap0ToSrgb), nr: UT.noiseAmount(im.meta), nrSigma: UT.noiseSigma(im.meta, k), ...st };
     return this.utsCache;
   }
 
@@ -661,7 +680,7 @@ export class Engine {
     const rt = () => this._rt(bw, bh);
     const toCrop = [bw / VW, 0, x0 / VW, 0, bh / VH, y0 / VH, 0, 0, 1];
     let H = rt();
-    this._pass("utsExpose", H, { uSrc: src, uXf: xf, uToRgb: f.toRgb, uK: f.k / UT.GRAY, uZf: Q.zf || 0,
+    this._pass("utsExpose", H, { uSrc: src, uXf: xf, uToRgb: f.toRgb, uK: f.k / UT.GRAY, uZf: Q.zf || 0, uOver: f.over ? f.over.gain : 0, uOverTint: f.over && f.over.toCam ? f.over.tint : 0, uOverMap: (f.over && f.over.toCam && this.overTint) || src, uOverCam: f.over && f.over.toCam ? f.over.toCam : I3,
       uToCam: f.clip ? f.clip.toCam : I3, uClip: f.clip ? [f.clip.from, f.clip.to, f.boost || 1] : [0, 1, 1], uTint: f.clip && f.tint ? f.tint : [1, 1, 1] });
     const scale = Math.max(VW, VH) / 1500;
     if (f.nr > 0) {
@@ -702,7 +721,7 @@ export class Engine {
       uGrain: [sigma, Math.sqrt(gy) / norm, Math.sqrt(Math.max(gz, 0)) / norm], uGrainShape: UT.GRAIN_SHAPE,
       uGain: f.gain, uOffset: f.offset, uRange: [Q.range + Q.rng_rb[0] + (f.rngd ? f.rngd[0] : 0), Q.range + (f.rngd ? f.rngd[1] : 0), Q.range + Q.rng_rb[1] + (f.rngd ? f.rngd[2] : 0)],
       uPaper: [Q.s, Q.e0, Q.nu], uSat: f.psat ?? Q.sat, uSep: f.sep ?? Q.sep ?? 1, uHueKeep: f.hkeep || 0, uHueRef: f.href || 1, uVivid: f.vivid || [0, 0.11, 0.2], uHueTop: [Math.log10(f.k / UT.GRAY) + F.xgray, ...(f.hfade || [-100, -101])], uVividBand: f.vband || [-400, -399, 400, 401], uCastRot: [f.crot || 0, Q.rot_cast ? Q.rot_cast[1] : 2, Q.rot_cast ? Q.rot_cast[2] : 3],
-      uFinOn: Q.fin ? 1 : 0, uFin: (f => f.concat([0, 1, 0].slice(f.length - 15)))(f.fin || Q.fin || [0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 0, 1]),   // 16・17 番目（赤の回し・白の上限）が無ければ「何もしない」値を足す
+      uFinOn: Q.fin ? 1 : 0, uFin: (f => f.concat([0, 1, 0, 0, 0].slice(f.length - 15)))(f.fin || Q.fin || [0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 0, 1]),   // 16・17 番目（赤の回し・白の上限）が無ければ「何もしない」値を足す
     });
     this._release([A, B, noise]);
     let rgb = film;

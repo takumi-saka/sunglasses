@@ -200,7 +200,7 @@ export class Camera {
     el.replaceChildren(
       h("div", { class: "cam-phead" }, kind(!this.film, "Sunglasses", () => this.setFilm(false)), kind(this.film, "写ルンです", () => this.setFilm(true)),
         h("button", { class: "cam-done", onClick: () => this.toggleLooks(false) }, "完了")),
-      this.film ? h("div", {}, h("p", { class: "cam-looks-note" }, "写ルンですの写りで撮ります。フラッシュの写りは、下から選べます。"),
+      this.film ? h("div", {}, h("p", { class: "cam-looks-note" }, "写ルンですの写りで撮ります。前の写り（先週まで）と新しい写りを、下から選べます。"),
         h("div", { class: "cam-phead cam-film-look" }, kind(UT.filmLook() === "old", "前の写り", () => { UT.setFilmLook("old"); this.toggleLooks(true); }), kind(UT.filmLook() === "new", "新しい写り", () => { UT.setFilmLook("new"); this.toggleLooks(true); })))
         : h("div", { class: "cam-look-row" },
           tile("cinema", this.cinema, () => this.setLook(!this.cinema, SOLO_CORES.includes(this.sun) ? null : this.sun)),

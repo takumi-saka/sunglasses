@@ -177,6 +177,257 @@ int quietShadows() {
 }
 }  // namespace
 
+// ---- センサーがあふれた所の「超えた量」の地図（2026-12-16）----
+// 近い物にフラッシュが当たると、まず緑だけがセンサーの上限に届く。赤・青にはまだ陰影が残っている。
+// LibRaw は白の倍率を掛けたあと各色を上限で切るので、その陰影は画には残らない（白い板になる）。
+// ここでは、色を作る前の RAW で「緑が上限の何倍だったか」を、近くの あふれていない所の 緑÷赤・緑÷青 から見積もる。
+// 画の 3 色は変えない。地図だけを別に渡す（1 ます = RAW の 2×2。向きは出来上がる画と同じ。値 = log2(倍率) ÷ 2 × 255。0 = あふれていない）
+namespace {
+std::vector<uint8_t> overMap;
+int overW = 0, overH = 0, overCount = 0;
+// あふれた所の本当の色あい（白を合わせたあとの 赤÷緑・青÷緑）。粗い ます目、1 ます 2 バイト。値 = (log2(比) ÷ 4 + 0.5) × 255
+std::vector<uint8_t> tintMap;
+int tintW = 0, tintH = 0;
+
+void makeOverMap() {
+  overMap.clear();
+  tintMap.clear();
+  overW = overH = overCount = tintW = tintH = 0;
+  ushort* raw = R->imgdata.rawdata.raw_image;
+  if (!raw || !R->imgdata.idata.filters) return;
+  const auto& S = R->imgdata.sizes;
+  const auto& C = R->imgdata.color;
+  float black = C.black + (C.cblack[0] + C.cblack[1] + C.cblack[2] + C.cblack[3]) / 4.0f;
+  if (C.cblack[4] && C.cblack[5]) {
+    float s = 0;
+    for (unsigned i = 0; i < C.cblack[4] * C.cblack[5]; i++) s += C.cblack[6 + i];
+    black += s / (C.cblack[4] * C.cblack[5]);
+  }
+  const float span = float(C.maximum) - black;
+  const int bw = S.width / 2, bh = S.height / 2;
+  if (span <= 0 || bw < 64 || bh < 64) return;
+  // 2×2 の中の色の並び
+  int pos[4];
+  for (int i = 0; i < 4; i++) pos[i] = R->COLOR(i >> 1, i & 1);
+  auto block = [&](int by, int bx, float& r, float& g, float& b) {
+    r = b = 0;
+    g = 0;
+    for (int i = 0; i < 4; i++) {
+      float v = (float(raw[size_t(S.top_margin + by * 2 + (i >> 1)) * S.raw_width + S.left_margin + bx * 2 + (i & 1)]) - black) / span;
+      if (pos[i] == 0) r = v;
+      else if (pos[i] == 2) b = v;
+      else g = std::max(g, v);
+    }
+  };
+  const float CLIPV = 0.97f, SAFE = 0.95f;
+  const float* cm = C.cam_mul;
+  float mn = std::min(cm[0], std::min(cm[1], cm[2])), mx = std::max(cm[0], std::max(cm[1], cm[2]));
+  const float* wm = (mn > 0 && mx / mn > 1.3f) ? cm : C.pre_mul;
+  const bool wbOk = wm[0] > 0 && wm[1] > 0 && wm[2] > 0;
+  const float mR = wbOk ? wm[0] / wm[1] : 1, mB = wbOk ? wm[2] / wm[1] : 1;
+  // あふれた面の地図（2×2 ブロック = 1 ます）。あとで、つながった面ごとに番号を振る
+  const int cw = (bw + 1) / 2, chh = (bh + 1) / 2;
+  std::vector<int> lab(size_t(cw) * chh, 0);
+  // 1 回目: ます目（32×32 ブロック）ごとに、あふれる手前の明るい所の 緑÷赤・緑÷青（対数の平均）
+  const int T = 32, tw = (bw + T - 1) / T, th = (bh + T - 1) / T;
+  std::vector<double> sr(size_t(tw) * th, 0), sb(size_t(tw) * th, 0);
+  std::vector<int> cn(size_t(tw) * th, 0);
+  long clipped = 0;
+  for (int by = 0; by < bh; by++)
+    for (int bx = 0; bx < bw; bx++) {
+      float r, g, b;
+      block(by, bx, r, g, b);
+      if (g >= CLIPV) clipped++;
+      if (g >= 0.90f || r * mR > 1.0f || b * mB > 1.0f) lab[size_t(by / 2) * cw + bx / 2] = -1;
+      if (g < 0.6f || g >= SAFE || r < 0.02f || r >= SAFE || b < 0.02f || b >= SAFE) continue;
+      size_t t = size_t(by / T) * tw + bx / T;
+      sr[t] += std::log(g / r);
+      sb[t] += std::log(g / b);
+      cn[t]++;
+    }
+  if (clipped < 16) return;
+  double gr = 0, gb = 0;
+  long gc = 0;
+  for (size_t t = 0; t < cn.size(); t++) gc += cn[t];
+  if (gc < 64) return;
+  // ます目をならす（左右・上下に BR ます ずつの平均を PASS 回）。板の内側は見本が無いので、まわりの見本を数の重みつきで広く平均する
+  auto boxBlur = [&](std::vector<double>& a, int BR, int PASS) {
+    std::vector<double> tmp(a.size());
+    for (int p = 0; p < PASS; p++) {
+      for (int y = 0; y < th; y++)
+        for (int x = 0; x < tw; x++) {
+          double s = 0; int n = 0;
+          for (int d = -BR; d <= BR; d++) { int xx = x + d; if (xx < 0 || xx >= tw) continue; s += a[size_t(y) * tw + xx]; n++; }
+          tmp[size_t(y) * tw + x] = s / n;
+        }
+      for (int y = 0; y < th; y++)
+        for (int x = 0; x < tw; x++) {
+          double s = 0; int n = 0;
+          for (int d = -BR; d <= BR; d++) { int yy = y + d; if (yy < 0 || yy >= th) continue; s += tmp[size_t(yy) * tw + x]; n++; }
+          a[size_t(y) * tw + x] = s / n;
+        }
+    }
+  };
+  std::vector<double> cnD(cn.begin(), cn.end());
+  boxBlur(sr, 4, 3); boxBlur(sb, 4, 3); boxBlur(cnD, 4, 3);
+  gc = 0;
+  std::vector<float> kr(size_t(tw) * th), kb(size_t(tw) * th);
+  std::vector<char> ok(size_t(tw) * th, 0);
+  for (size_t t = 0; t < ok.size(); t++) {
+    gr += sr[t]; gb += sb[t]; gc += cn[t];
+    if (cnD[t] >= 4) { kr[t] = float(sr[t] / cnD[t]); kb[t] = float(sb[t] / cnD[t]); ok[t] = 1; }
+  }
+  if (gc < 64) return;
+  // 見本の無い ます目は、となりの ます目から埋める
+  for (int it = 0; it < tw + th; it++) {
+    std::vector<char> ok2 = ok;
+    bool any = false;
+    for (int y = 0; y < th; y++)
+      for (int x = 0; x < tw; x++) {
+        size_t t = size_t(y) * tw + x;
+        if (ok[t]) continue;
+        float a = 0, c = 0; int n = 0;
+        for (int dy = -1; dy <= 1; dy++)
+          for (int dx = -1; dx <= 1; dx++) {
+            int yy = y + dy, xx = x + dx;
+            if (yy < 0 || xx < 0 || yy >= th || xx >= tw || !ok[size_t(yy) * tw + xx]) continue;
+            a += kr[size_t(yy) * tw + xx]; c += kb[size_t(yy) * tw + xx]; n++;
+          }
+        if (n) { kr[t] = a / n; kb[t] = c / n; ok2[t] = 1; any = true; }
+      }
+    ok.swap(ok2);
+    if (!any) break;
+  }
+  {
+    // 埋めたあとの段を消す
+    std::vector<double> a(kr.begin(), kr.end()), c(kb.begin(), kb.end());
+    boxBlur(a, 3, 2); boxBlur(c, 3, 2);
+    for (size_t t = 0; t < a.size(); t++) { kr[t] = float(a[t]); kb[t] = float(c[t]); }
+  }
+  auto tile = [&](const std::vector<float>& k, int by, int bx) {
+    float fy = std::min(std::max((by + 0.5f) / T - 0.5f, 0.0f), float(th - 1)), fx = std::min(std::max((bx + 0.5f) / T - 0.5f, 0.0f), float(tw - 1));
+    int y0 = std::min(int(fy), std::max(th - 2, 0)), x0 = std::min(int(fx), std::max(tw - 2, 0));
+    int y1 = std::min(y0 + 1, th - 1), x1 = std::min(x0 + 1, tw - 1);
+    float ty = fy - y0, tx = fx - x0;
+    return (k[size_t(y0) * tw + x0] * (1 - tx) + k[size_t(y0) * tw + x1] * tx) * (1 - ty) + (k[size_t(y1) * tw + x0] * (1 - tx) + k[size_t(y1) * tw + x1] * tx) * ty;
+  };
+  // あふれた面ごとの比: 近くの ます目の比は、となりの別の物（白い袖など）の色がまざって、1 つの面の中でぶれる（肌が桃色と黄色のまだらになる）。
+  // つながった面ごとに、その面の中の「あふれる寸前の画素」から比を 1 つ作る。色のぶれが大きい面（色の違う物がつながった面）は、ます目の比のまま
+  const float SLOPE_MAX = 0.3f, SLOPE_ON = 1.0f;
+  int nlab = 0;
+  {
+    std::vector<int> st;
+    for (int y = 0; y < chh; y++)
+      for (int x = 0; x < cw; x++) {
+        if (lab[size_t(y) * cw + x] != -1) continue;
+        lab[size_t(y) * cw + x] = ++nlab;
+        st.push_back(y * cw + x);
+        while (!st.empty()) {
+          int q = st.back(); st.pop_back();
+          int qy = q / cw, qx = q % cw;
+          if (qx > 0 && lab[q - 1] == -1) { lab[q - 1] = nlab; st.push_back(q - 1); }
+          if (qx < cw - 1 && lab[q + 1] == -1) { lab[q + 1] = nlab; st.push_back(q + 1); }
+          if (qy > 0 && lab[q - cw] == -1) { lab[q - cw] = nlab; st.push_back(q - cw); }
+          if (qy < chh - 1 && lab[q + cw] == -1) { lab[q + cw] = nlab; st.push_back(q + cw); }
+        }
+      }
+  }
+  // 面ごと: [0] 重み [1] 緑÷赤 [2] 緑÷青 [3][4] その 2 乗 [5] 見本の数 [6] 明るさ [7] その 2 乗 [8][9] 明るさ×比。
+  // あとで [0] = 面の比を使う割合、[1][2] = 面の比、[3][4] = 明るくなるほど比が伸びる度合い、[5] = 見本の明るさ に書き換える
+  std::vector<double> ls(size_t(nlab + 1) * 10, 0);
+  for (int by = 0; by < bh; by++)
+    for (int bx = 0; bx < bw; bx++) {
+      int l = lab[size_t(by / 2) * cw + bx / 2];
+      if (!l) continue;
+      float r, g, b;
+      block(by, bx, r, g, b);
+      if (g < 0.6f || g >= SAFE || r < 0.02f || r >= SAFE || b < 0.02f || b >= SAFE) continue;
+      // あふれに近い画素ほど重く（面の内側の色に近い）
+      double w = (g - 0.6) / 0.35; w *= w;
+      double xr = std::log(g / r), xb = std::log(g / b);
+      double* a = &ls[size_t(l) * 10];
+      double x = std::log(g);
+      a[0] += w; a[1] += w * xr; a[2] += w * xb; a[3] += w * xr * xr; a[4] += w * xb * xb; a[5] += 1;
+      a[6] += w * x; a[7] += w * x * x; a[8] += w * x * xr; a[9] += w * x * xb;
+    }
+  for (int l = 1; l <= nlab; l++) {
+    double* a = &ls[size_t(l) * 10];
+    if (a[5] < 64 || a[0] <= 0) { a[0] = 0; continue; }
+    double mr = a[1] / a[0], mb2 = a[2] / a[0];
+    double sd = std::sqrt(std::max(std::max(a[3] / a[0] - mr * mr, a[4] / a[0] - mb2 * mb2), 0.0));
+    double t = std::min(std::max((sd - 0.10) / 0.06, 0.0), 1.0);
+    // 肌などは明るい所ほど緑が強くなる（てかりが乗る）。あふれた所は見本より明るいので、その伸びを測っておく。
+    // 伸びは 0〜SLOPE_MAX に収める（伸ばしすぎると緑かぶりになる）
+    double mx = a[6] / a[0], vx = a[7] / a[0] - mx * mx;
+    double sr = 0, sb = 0;
+    if (vx > 1e-4) { sr = (a[8] / a[0] - mx * mr) / vx; sb = (a[9] / a[0] - mx * mb2) / vx; }
+    // 伸びが大きい・向きが逆の面は、別の物（白い器と木の机など）がまざっている。そこでは伸びを使わない
+    if (sr < -0.1 || sr > 0.35 || sb < -0.1 || sb > 0.35) sr = sb = 0;
+    double u = 1 - t * t * (3 - 2 * t);
+    a[0] = u; a[1] = mr; a[2] = mb2;
+    a[3] = std::min(std::max(sr, 0.0), double(SLOPE_MAX)) * u * SLOPE_ON; a[4] = std::min(std::max(sb, 0.0), double(SLOPE_MAX)) * u * SLOPE_ON; a[5] = mx;
+  }
+  // 2 回目: 出来上がる画の向きで、超えた量を書く。
+  // overMap = 緑が上限を何倍超えたか。tintMap = 白の倍率を掛けたあとの 赤・青が上限を何倍超えたか（赤は緑より先に切られる）
+  const int flip = S.flip;
+  overW = (flip & 4) ? bh : bw;
+  overH = (flip & 4) ? bw : bh;
+  overMap.assign(size_t(overW) * overH, 0);
+  tintW = overW; tintH = overH;
+  tintMap.assign(size_t(tintW) * tintH * 2, 0);
+  auto enc = [](float f) { return uint8_t(std::log2(std::min(std::max(f, 1.0f), 4.0f)) / 2.0f * 255.0f + 0.5f); };
+  auto ss = [&](float v) { float t = std::min(std::max((v - 0.90f) / (CLIPV - 0.90f), 0.0f), 1.0f); return t * t * (3 - 2 * t); };
+  for (int orow = 0; orow < overH; orow++)
+    for (int ocol = 0; ocol < overW; ocol++) {
+      int by = orow, bx = ocol;
+      if (flip & 4) std::swap(by, bx);
+      if (flip & 2) by = bh - 1 - by;
+      if (flip & 1) bx = bw - 1 - bx;
+      float r, g, b;
+      block(by, bx, r, g, b);
+      if (g < 0.90f && r * mR <= 1.0f && b * mB <= 1.0f) continue;
+      float lr = tile(kr, by, bx), lb = tile(kb, by, bx);
+      {
+        const double* a = &ls[size_t(lab[size_t(by / 2) * cw + bx / 2]) * 10];
+        if (a[0] > 0) {
+          lr += float(a[0]) * (float(a[1]) - lr); lb += float(a[0]) * (float(a[2]) - lb);
+          // この画素の本当の明るさ（緑）を見本の比でいったん見積もり、そこまで比を伸ばす。
+          // 緑 = sqrt(比赤·赤·比青·青) と 比 = 見本の比·(緑/見本の明るさ)^伸び を連立して解いた式
+          float q = float(a[3] + a[4]) * 0.5f;
+          if (q > 0) {
+            float le = 0.5f * (lr + lb + std::log(std::max(std::min(r, 1.0f), 1e-4f)) + std::log(std::max(std::min(b, 1.0f), 1e-4f)));
+            float dx = std::min(std::max((le - float(a[5])) / (1 - q), 0.0f), 0.5f);
+            lr += float(a[3]) * dx; lb += float(a[4]) * dx;
+          }
+        }
+      }
+      float er = std::exp(lr), eb = std::exp(lb);
+      // 3 色とも切られた所は色の手がかりが無い。近くから借りた比をやめて、色の無い白（白の倍率どおり）へ寄せる
+      if (wbOk) { float t3 = ss(std::min(r, b)); er *= std::pow(mR / er, t3); eb *= std::pow(mB / eb, t3); }
+      float gT = g;
+      if (g >= 0.90f) {
+        // 緑の見積もり: 赤から（a）と青から（c）の平均（対数）。切られた色は「少なくとも上限まではある」ので、
+        // もう片方の見積もりまで引き上げてから平均する（切られる境目で値が段にならない）
+        float a = er * std::min(r, 1.0f), c = eb * std::min(b, 1.0f), m = std::max(a, c);
+        float est = std::sqrt((a + ss(r) * (m - a)) * (c + ss(b) * (m - c)));
+        float e = 1 + ss(g) * (est / std::min(g, 1.0f) - 1);
+        if (e > 1.0f) {
+          gT = g * e;
+          uint8_t q = enc(e);
+          overMap[size_t(orow) * overW + ocol] = q;
+          if (q) overCount++;
+        }
+      }
+      // 赤・青の本当の値: 生データで生きていればその値。生データでも切られていれば、緑の見積もり ÷ その場所の比
+      float rT = r + ss(r) * (std::max(r, gT / er) - r), bT = b + ss(b) * (std::max(b, gT / eb) - b);
+      size_t o = (size_t(orow) * tintW + ocol) * 2;
+      tintMap[o] = enc(rT * mR);
+      tintMap[o + 1] = enc(bT * mB);
+    }
+  if (!overCount) { overMap.clear(); tintMap.clear(); overW = overH = tintW = tintH = 0; return; }
+}
+}  // namespace
+
 extern "C" {
 
 // ファイルの中身を渡して開く。buf は sg_close まで消さないこと（LibRaw は写さずに読む）
@@ -216,6 +467,7 @@ EMSCRIPTEN_KEEPALIVE int sg_thumb_size() { return thumb ? (int)thumb->data_size 
 EMSCRIPTEN_KEEPALIVE int sg_develop(int half) {
   int r = R->unpack();
   if (r != LIBRAW_SUCCESS) return r;
+  makeOverMap();
   shadowsQuieted = (R->imgdata.idata.filters && R->imgdata.rawdata.raw_image) ? quietShadows() : 0;
   gainMapsApplied = (R->imgdata.idata.filters && R->imgdata.rawdata.raw_image) ? applyGainMaps() : 0;
   auto& P = R->imgdata.params;
@@ -272,6 +524,12 @@ EMSCRIPTEN_KEEPALIVE int sg_develop(int half) {
 EMSCRIPTEN_KEEPALIVE int sg_width() { return img ? img->width : 0; }
 EMSCRIPTEN_KEEPALIVE int sg_height() { return img ? img->height : 0; }
 EMSCRIPTEN_KEEPALIVE const uint16_t* sg_pixels() { return img ? reinterpret_cast<const uint16_t*>(img->data) : nullptr; }
+EMSCRIPTEN_KEEPALIVE const uint8_t* sg_over() { return overMap.empty() ? nullptr : overMap.data(); }
+EMSCRIPTEN_KEEPALIVE int sg_over_w() { return overW; }
+EMSCRIPTEN_KEEPALIVE int sg_over_h() { return overH; }
+EMSCRIPTEN_KEEPALIVE const uint8_t* sg_tint() { return tintMap.empty() ? nullptr : tintMap.data(); }
+EMSCRIPTEN_KEEPALIVE int sg_tint_w() { return tintW; }
+EMSCRIPTEN_KEEPALIVE int sg_tint_h() { return tintH; }
 EMSCRIPTEN_KEEPALIVE const char* sg_meta() { return meta.c_str(); }
 EMSCRIPTEN_KEEPALIVE const char* sg_error(int code) { return libraw_strerror(code); }
 

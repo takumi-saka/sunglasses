@@ -94,7 +94,7 @@ export const DARK = { floor: 3, print: 0.1 };
 //     隅を落とす（vig）、影・明るい所の色かぶりを本物のまん中に合わせる（fin の 1・4・5 番）、
 //     色あいを明るさで割らない（hue_keep。木目の赤い段々を防ぐ）、赤の鮮やかな物だけ色を濃くする（vivid。本物の赤の濃さに合わせる。効かせる色あいは vivid_band の窓。緑・青・紫・木や肌の橙には足さない）、センサーがあふれる手前からは色あいの取り直しをやめる（hue_fade。あふれた白に桃色を戻さない）、影を少し緑へ（fin の 0 番）
 export const FLASH = { hi: 16, lift: 32, liftMax: 0.3, print: 0.2,
-  p: { bias: -0.0004220561119493123, flash_g: 1.3, flash_cs: 0, flash_up: 0.02, vig: 1.2, sat: 0.6, hue_keep: 1, hue_fade: [0.6, 0.25], vivid: [0.6, 0.11, 0.2], vivid_band: [-30, -10, 35, 50],
+  p: { bias: -0.0004220561119493123, flash_g: 1.7, flash_span: 1.05, flash_cs: 0, flash_up: 0.02, vig: 1.2, sat: 0.6, hue_keep: 1, hue_fade: [0.6, 0.25], vivid: [0.6, 0.11, 0.2], vivid_band: [-30, -10, 35, 50],
     fin: [-3, -0.5, -3.8, -3.24, -0.5, 0, 1.135, 0.85, 1.0, -8, 0.622, 0, 0, 4.18, 1.18, 0, 0.55, 0.063] } };
 // スマホのフラッシュ（白い LED）の光の色。昼の光を 1 とした、センサーの色ごとの比（赤・緑・青）。
 // フラッシュの写真は、この光を白として写す（昼の光を白にすると緑がかる）。周りの明かり（電球など）は、その色のまま写る。
@@ -111,9 +111,13 @@ export const FLASH_WHITE = [0.873, 1, 0.938];
 // 2026-12-14 切ってある（from: 0）。試しの途中で、写ルンですの色に合うかをまだ確かめ切れていない。確かめ用に dev から from を入れた時だけ動く
 export const CLIP = { from: 0, to: 0.985, white: 0.68, max: 1, near: 0.4, tintMin: 0.75 };
 // 確かめ用（dev/check.html から値を差し替える。アプリでは空のまま）
-// 前の写り（2026-12-14 のフラッシュの決まり。2026-12-15 の直しの前）。アプリで「前の写り」を選んだ時だけ使う。フラッシュなしの写りは、どちらを選んでも同じ
-export const FLASH_P_OLD = { bias: -0.0004220561119493123, flash_g: 1.9, flash_cs: 0.3, flash_up: 0.14, vig: 0.9, sat: 0.7115008110329925,
-  fin: [-0.8, -2.0, -3.8, -3.24, 3.35, -1.5, 1.135, 0.85, 0.555, -8, 0.622, 7.1, 19.41, 4.18, 1.18, -6, 0.55, 0.063] };
+// 前の写り = 2026-12-04〜12-13 に動いていた写り（08885de）。アプリで「前の写り」を選んだ時だけ使う。フラッシュありもなしも、この決まりに戻す
+// （12-14 に変えた全体の決まり 3 つを元の値にし、フラッシュだけの決まり FLASH.p は使わない。フラッシュの色だけは下の P_OLD_FLASH。fin は 15 個で、足りない 3 つは「何もしない」値になる）
+export const P_OLD = { bias: -0.0004220561119493123, sat: 0.7115008110329925,
+  fin: [-3.43, -2.95, -2.02, -3.24, 3.35, -2.46, 1.135, 0.927, 0.555, 5.65, 0.622, 7.1, 19.41, 4.18, 1.252] };
+// 前の写りのフラッシュだけ: あふれた所の光を戻した（OVER）うえで、影・白・水色の色を本物のフラッシュ写真 92 枚の数字へ寄せる（2026-12-16）。明るさは変えない
+// 変えたのは 5 つ: 影の青緑かぶりを抜く [0][1]／明るい所の桃色を弱める [4][5]／明るい所の色の濃さ [8]／明るい青の色あいと濃さ [9][10]
+export const P_OLD_FLASH = { fin: [-0.2, -1.5, -2.02, -3.24, 0.9, -1.5, 1.135, 0.86, 0.7, -5, 0.68, 7.1, 19.41, 4.18, 1.252, -4, 1, 0, 1, 40], vig: 0.75, flare: 0.04, flash_g: 1.7, flash_span: 1.05, flash_cs: 0.5, flash_up: 0.03, flash_upg: 0.1 }; // vig から後ろ = 部屋の明かりを拾ったコマ（明暗の幅がせまい）だけ暗い側を沈め、端を落とす。暗い部屋のコマは沈めない（本物の明るさの並びに合わせた。2026-12-16）。その前の 2 つ = 終わりの 2 つ = 明るくて色のうすい暖色を本物の色あい（50〜58 度）へ寄せる強さと目あて。後ろの回し [11] が足されるので目あては 40 と低めに置く（測ると 54 度前後に着く。2026-12-16）
 // アプリでは、選んでいない間は「前の写り」（出先で写りが急に変わらないように）。確かめの道具（dev/check.html）は、指定が無ければ新しい写りに切り替えてから描く
 let OLD_LOOK = false;
 try { OLD_LOOK = JSON.parse(localStorage.getItem("sg:filmLook")) !== "new"; } catch {}
@@ -123,7 +127,18 @@ export function setFilmLook(v) {
   try { localStorage.setItem("sg:filmLook", JSON.stringify(OLD_LOOK ? "old" : "new")); } catch {}
 }
 export const TUNE = {};
-const dark = () => ({ ...DARK, ...(TUNE.dark || {}) }), flashOf = () => ({ ...FLASH, ...(OLD_LOOK ? { p: FLASH_P_OLD } : {}), ...(TUNE.flash || {}) });
+// 2026-12-16 フラッシュの白い板: 緑が上限に届いた所の光を、赤・青に残った陰影から見積もって戻す（地図は wasm/raw.cpp の makeOverMap）。
+// gain = 戻す強さ（1 = 見積もったまま、0 = 戻さない）。フラッシュの写真だけ。露出は戻す前の値で決めるので、暗い所は変わらない
+// tint = 戻す所に、その場所の本当の色あい（肌の赤み・黄み）をどれだけ戻すか（0 = 無色の白のまま、1 = 見積もったまま）
+export const OVER = { gain: 1, tint: 0.6 };
+export function overOf(flash, light, ap0ToSrgb) {
+  const O = { ...OVER, ...(TUNE.over || {}) };
+  if (!flash || !(O.gain > 0)) return null;
+  const camInv = light && Array.isArray(light.cam) && light.cam.length === 9 ? inv3(light.cam) : null;
+  const toCam = camInv ? mm3(camInv, ap0ToSrgb) : null;
+  return { ...O, toCam: toCam && toCam.every(Number.isFinite) ? toCam : null };
+}
+const dark = () => ({ ...DARK, ...(TUNE.dark || {}) }), flashOf = () => ({ ...FLASH, ...(OLD_LOOK ? { p: P_OLD_FLASH } : {}), ...(TUNE.flash || {}) });
 // あふれた所の直しに使う量。toCam = 元の画（AP0）→ センサーの色。フラッシュの写真でなければ null（何もしない）
 export function clipOf(light, ap0ToSrgb, flash) {
   const C = { ...CLIP, ...(TUNE.clip || {}) };
@@ -148,6 +163,7 @@ export function brightOf(small) {
 
 // k = 光の量の倍率。lifted = 光を足した度合い（0 = 本当の光の量のまま。本当の光の量の 6 倍より多く足したコマで 1）
 export function exposureOf(image, flash = false, Q = P) {
+  if (OLD_LOOK) Q = { ...Q, ...P_OLD };
   if (TUNE.p) Q = { ...Q, ...TUNE.p };
   const m = image.meta || {}, even = GRAY / Math.max(image.key || 0.18, 1e-6);
   if (!(image.kind === "raw" && m.iso > 0 && m.shutter > 0 && m.aperture > 0)) return { k: even, lifted: 0 };
@@ -159,6 +175,7 @@ export function exposureOf(image, flash = false, Q = P) {
 
 // 写真屋の機械の決まり。光を足したコマだけ、足した度合いに応じて焼きの明るさを変える（境目で仕上がりが急に変わらない）
 export function rules(flash, lifted, Q = P) {
+  if (OLD_LOOK) Q = { ...Q, ...P_OLD }; // 前の写り（全部の写真）
   if (TUNE.p) Q = { ...Q, ...TUNE.p }; // 試し用: 全部の写真で、決まりの値を差し替える
   const F = flashOf();
   if (flash && F.p) Q = { ...Q, ...F.p }; // 試し用: フラッシュの写真だけ、決まりの値を差し替える
@@ -290,7 +307,7 @@ export function frameStats(small, sw, sh, cropToSrc, toRgb, k, aspect, exposure 
     }
   }
   const sorted = Float32Array.from(lum).sort();
-  const mean = wl / ws, p5 = percentile(sorted, 5), p95 = percentile(sorted, 95), p99 = percentile(sorted, 99);
+  const mean = wl / ws, p5 = percentile(sorted, 5), p25 = percentile(sorted, 25), p95 = percentile(sorted, 95), p99 = percentile(sorted, 99);
   const key = Q.wm * mean + (1 - Q.wm) * (p95 - Q.hi_off);
   let shift = clamp(Q.kd * (key - Q.bias), -Q.lift_max, Q.dark_max);
   const floor = FILM.x0 - FILM.xgray;
@@ -324,6 +341,8 @@ export function frameStats(small, sw, sh, cropToSrc, toRgb, k, aspect, exposure 
   }
   // 試し用（flash_g）: いちばん明るい所（上位 1%）はそのままに、それより暗い所ほど暗くする（周りの明かりを拾わない本物のフラッシュの写りに寄せる）
   // flash_up: 全体を明るく焼く量（log10）。flash_cs: 明暗を広げた分、色の差は広げない度合い（1 で明るさだけ広げる）
-  const fg = Q.flash_g || 1, pivot = (p99 - floor) * gain * (1 - fg) + (Q.flash_up || 0), sepF = sep / Math.pow(fg, Q.flash_cs || 0);
-  return { flare, gain: gain * fg, offset: [0, 1, 2].map((c) => -print - col[c] + warm[c] + pivot), shift, col, key, mean, p5, p95, p99, sat, boost, tint, sep: sepF, hkeep: Q.hue_keep || 0, href: Q.hue_ref ?? 1, vivid: Q.vivid || null, vband: Q.vivid_band || null, hfade: Q.hue_fade || null, vig: Q.vig, fin: Q.fin, psat: Q.sat, rngd: Q.flash_rng || null, ov, crot: (Q.rot_cast ? Q.rot_cast[0] : 0) * cast };
+  // flash_span: 沈めるのは、コマの明暗の幅（上位 1% と下から 25% の差。log10）がこの値に届くまで。もともと幅が広いコマ（近い物にフラッシュ＋暗い部屋）は
+  // それ以上沈めない（沈めると部屋が真っ黒につぶれる。本物の写ルンですは 1〜2 m 先の部屋が写る。2026-12-16 実機の 4 枚で確かめた）
+  const fgMax = Q.flash_g || 1, fg = Q.flash_span ? clamp(Q.flash_span / Math.max((p99 - p25) * gain, 1e-3), 1, fgMax) : fgMax, pivot = (p99 - floor) * gain * (1 - fg) + (Q.flash_up || 0) + (Q.flash_upg || 0) * (fg - 1), sepF = sep / Math.pow(fg, Q.flash_cs || 0);
+  return { flare, gain: gain * fg, offset: [0, 1, 2].map((c) => -print - col[c] + warm[c] + pivot), shift, col, key, mean, p5, p25, p95, p99, sat, boost, tint, sep: sepF, hkeep: Q.hue_keep || 0, href: Q.hue_ref ?? 1, vivid: Q.vivid || null, vband: Q.vivid_band || null, hfade: Q.hue_fade || null, vig: Q.vig, fin: Q.fin, psat: Q.sat, rngd: Q.flash_rng || null, ov, crot: (Q.rot_cast ? Q.rot_cast[0] : 0) * cast };
 }
