@@ -1,9 +1,11 @@
 // 一覧の画面（2026-11-05。見た目は 2026-11-26 に作り直し）。RAW だけを新しい順に並べる。いちばん新しい 1 枚を大きく、あとは月ごとに 3 列。小さな画にも核をかける。
+import { recallDepth, dropDepth } from "./depth-memo.js";
 import * as bridge from "./bridge.js";
 import { deleteEdit, editedKeys, getEdit } from "./store.js";
 import { h, toast } from "./ui.js";
 import { mergeParams } from "./editor.js";
 import { L, LANG } from "./knobs.js";
+import { UTSURUN_CORE, filmLook } from "../engine/utsurun.js";
 
 const THUMB_CACHE = "sg-thumbs-v2"; // v2: RAW から作る形に変えた（2026-11-05）
 const LONG_PRESS_MS = 400; // Android の長押しの標準（ViewConfiguration.getLongPressTimeout の既定）
@@ -42,6 +44,7 @@ export class Library {
     document.getElementById("lib-sel-all").onclick = () => this.selectAll();
     document.getElementById("lib-sel-delete").onclick = () => this.deleteSelected();
     window.addEventListener("sunglasses:deleted", (e) => this.onDeleted(e.detail || {}));
+    window.addEventListener("sg-depth", (e) => this.redraw(e.detail)); // 距離を読み終えた写真は、小さな画を作り直す（2026-12-23）
     this.io = new IntersectionObserver((entries) => {
       // 見えた写真を、列の先頭へ入れる。同時に見えた物は上から順に（いちばん上の大きい 1 枚が最初）
       const batch = [];
@@ -244,10 +247,18 @@ export class Library {
       if (d.error) toast("消せませんでした。（" + d.error + "）");
       return;
     }
-    for (const it of items) await deleteEdit(bridge.keyOf(it));
+    for (const it of items) {
+      await deleteEdit(bridge.keyOf(it));
+      await dropDepth(bridge.keyOf(it));
+    }
     toast(`${d.count || items.length}枚を削除しました`);
     this.endSelect();
     await this.refresh();
+  }
+
+  redraw(key) {
+    for (const t of this.list.querySelectorAll(".tile")) if (bridge.keyOf(t._item) === key) this.queue.unshift(t);
+    this.pump();
   }
 
   markEdited(key) {
@@ -290,6 +301,9 @@ export class Library {
     const params = edit && edit.params ? mergeParams(edit.params) : null;
     if (params) ck += `:e${edit.updatedAt || 0}`;
     if (big) ck += ":L";
+    // 写ルンですの「本物寄せ」は、前に作った小さな画と分ける。距離の控えがある写真は、それも使って作り直す（2026-12-23）
+    const depth = look.core === UTSURUN_CORE && filmLook() === "real" ? await recallDepth(key) : null;
+    if (look.core === UTSURUN_CORE && filmLook() === "real") ck += depth ? ":reald" : ":real";
     if (this.urls.has(ck)) return this.urls.get(ck);
     const req = new Request(new URL(`thumb/${encodeURIComponent(ck)}.jpg`, document.baseURI));
     let cache = null;
@@ -308,13 +322,14 @@ export class Library {
     if (!res.ok) throw new Error("raw");
     let t;
     try {
-      t = await this.engine.decodeThumb(await res.arrayBuffer(), big ? HERO_SIZE : 384);
+      t = await this.engine.decodeThumb(await res.arrayBuffer(), big ? HERO_SIZE : 384, look);
     } catch (e) {
       // RAW ではない写真（JPEG など）は、写真そのものを小さな画にする
       if (it.token && !/dng$/i.test(it.name || "")) return bridge.mediaUrl(it);
       throw e;
     }
     const cv = document.createElement("canvas");
+    if (depth) t.depth = depth;
     this.engine.renderThumb(t, look, cv, params);
     const blob = await new Promise((r) => cv.toBlob(r, "image/jpeg", 0.86));
     if (cache) cache.put(req, new Response(blob, { headers: { "Content-Type": "image/jpeg" } })).catch(() => {});

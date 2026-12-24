@@ -5,6 +5,7 @@ import { defaultParams, lookParams, lookState, sunCoreOf, sunGainOf, SOLO_CORES,
 import { readDepth } from "../engine/depth.js";
 import { shotInfo } from "../engine/exif.js";
 import { UTSURUN_CORE, filmLook, setFilmLook } from "../engine/utsurun.js";
+import { keepDepth } from "./depth-memo.js";
 import * as bridge from "./bridge.js";
 import { cropForAspect, panCrop, rotateCrop, zoomCrop } from "./crop.js";
 import { curveEditor } from "./curve.js";
@@ -24,6 +25,9 @@ const checkIcon = () => {
   svg.innerHTML = '<path d="M5 12.5l4.5 4.5L19 7.5"/>';
   return svg;
 };
+
+// 撮った時の印。写真ごとの物なので、貼り付けや「すべて初期化」でも変えない（昼の写真にフラッシュの仕上げが、フラッシュの写真に昼の仕上げが、かからないように）
+const shotMarks = (p) => ({ flash: !!p.flash });
 
 export function mergeParams(saved) {
   const p = defaultParams();
@@ -98,6 +102,7 @@ export class Editor {
 
   // ---------- 開く ----------
   async open(item, thumbSrc) {
+    this.engine.hold(true); // 編集画面が開いている間は、撮った後の JPEG 作りに待ってもらう
     this.item = item;
     this.key = bridge.keyOf(item);
     this.ready = false;
@@ -142,10 +147,13 @@ export class Editor {
       const isJpeg = /\.jpe?g$/i.test(item.name || "") || (item.mime || "").includes("jpeg");
       if (isJpeg) {
         const bmp = await createImageBitmap(new Blob([buf]), { imageOrientation: "from-image", colorSpaceConversion: "none" });
+        if (this.item !== item) return bmp.close(); // 開く間に、別の写真へ移った
         await this.engine.openBitmap(bmp, shotInfo(buf));
         bmp.close();
       } else {
         await this.engine.openRaw(buf, {
+          core: this.params.core,
+          still: () => this.item === item,
           onThumb: (jpg, flip) => {
             // 一覧の小さな画（ルックも編集もかかっている）が出ている時は、差し替えない（見た目が 2 回切り替わるため）。
             // 差し替える時は、いったん隠してから向きと画を入れ、読み込めたら出す（前の画が新しい向きで一瞬出るため）
@@ -173,6 +181,7 @@ export class Editor {
   close() {
     this.root.hidden = true;
     this.item = null;
+    this.engine.hold(false);
     closeSheet();
     bridge.keepScreenOn(false);
   }
@@ -225,10 +234,43 @@ export class Editor {
       left: layout.dx / dpr + "px", top: layout.dy / dpr + "px", width: layout.rw / dpr + "px", height: layout.rh / dpr + "px",
     });
     this.oneBtn.textContent = this.engine.view.zoom > 1.001 ? L("Fit", "全体表示") : L("100%", "100%");
-    if (this.bokehOn() && !this.engine.hasDepth() && !this.depthJob) setTimeout(() => this.ensureDepth(), 0);
+    if (this.engine.needsReopen()) {
+      if (!this.reopenJob) setTimeout(() => this.reopen(), 0);
+    } else if (this.needDepth() && !this.engine.hasDepth() && !this.depthJob && !this.engine.moving) setTimeout(() => this.ensureDepth(), 0);
+  }
+
+  // 写ルンですの「本物寄せ」は、RAW を開く時に明るい所の光を拾い直す。ほかの写りで開いてあった写真は、選んだ時に 1 回だけ開き直す（2026-12-23）
+  reopen() {
+    if (!this.item || this.loading || this.reopenJob) return this.reopenJob;
+    const item = this.item;
+    this.reopenJob = (async () => {
+      try {
+        this.setBadge("現像しています…", true);
+        const buf = await (await fetch(bridge.mediaUrl(item))).arrayBuffer();
+        if (this.item !== item) return;
+        const view = this.engine.view;
+        await this.engine.openRaw(buf, { core: this.params.core, still: () => this.item === item });
+        if (this.item === item) (this.engine.setView(view), this.setBadge(""));
+      } catch (e) {
+        console.warn("reopen", e);
+        if (this.item === item) (this.setBadge(""), toast("この写真を開き直せませんでした。（" + e.message + "）"));
+      } finally {
+        this.reopenJob = null;
+      }
+    })();
+    return this.reopenJob;
   }
 
   // ---------- レンズのぼけ（2026-12-04）----------
+  // 「本物寄せ」は、フラッシュなしの写真でも空を見分けるのに距離を使う（2026-12-23）
+  realOn() {
+    return !!this.params && lookState(this.params).film && filmLook() === "real";
+  }
+
+  needDepth() {
+    return this.bokehOn() || this.realOn();
+  }
+
   bokehOn() {
     return !!this.params && this.params.bokeh > 0 && !lookState(this.params).film;
   }
@@ -238,14 +280,15 @@ export class Editor {
     if (!this.item || this.loading) return Promise.resolve(false);
     if (this.engine.hasDepth()) return Promise.resolve(true);
     if (this.depthFailed === this.item) return Promise.resolve(false);
-    if (this.depthJob) return this.depthJob;
-    const item = this.item;
+    if (this.depthJob) return this.depthFor === this.item ? this.depthJob : this.depthJob.then(() => this.ensureDepth()); // 前の写真の分を読んでいる間に来たら、終わってからこの写真の分を読む
+    const item = (this.depthFor = this.item);
     this.depthJob = (async () => {
       try {
         this.setBadge("距離を読んでいます…", true);
-        const d = await readDepth(this.engine.depthInput(), (p) => this.item === item && p < 1 && this.setBadge(`ぼけの部品を読み込んでいます… ${Math.round(p * 100)}%`, true));
+        const d = await readDepth(this.engine.depthInput(), (p) => this.item === item && p < 1 && this.setBadge(`距離を読む部品を読み込んでいます… ${Math.round(p * 100)}%`, true));
         if (this.item !== item) return false;
         this.engine.setDepth(d.data, d.width, d.height);
+        if (this.realOn()) keepDepth(bridge.keyOf(item), this.engine.depth); // 一覧の小さな画も、同じ距離で描けるようにする
         this.setBadge("");
         return true;
       } catch (err) {
@@ -253,11 +296,11 @@ export class Editor {
         if (this.item !== item) return false;
         this.depthFailed = item;
         this.setBadge("");
-        toast("距離を読めませんでした。この写真には、ぼけがかかりません");
+        toast(this.bokehOn() ? "距離を読めませんでした。この写真には、ぼけがかかりません" : this.params.flash ? "距離を読めませんでした。フラッシュの光の落ち方は、足さずに仕上げます" : "距離を読めませんでした。空の明るさは、合わせずに仕上げます");
         return false;
       } finally {
         this.depthJob = null;
-        if (this.item && this.item !== item && this.bokehOn()) setTimeout(() => this.ensureDepth(), 0);
+        if (this.item && this.item !== item && this.needDepth()) setTimeout(() => this.ensureDepth(), 0);
       }
     })();
     return this.depthJob;
@@ -696,22 +739,22 @@ export class Editor {
       h("div", { class: "ed-ln" }),
       line(L("Camera", "現像"), this.words([["Sunglasses", !st.film, () => st.film && setFilm(false)], ["写ルンです", st.film, () => !st.film && setFilm(true)]])),
       // 写ルンですの写り（2026-12-16）: 前の写り（12-04〜12-13 の版）と、新しい写りを選べる。フラッシュなしにも効く。どの写真にも同じ選びが効く（写真ごとではない）
-      ...(st.film ? [line(L("Film look", "写ルンですの写り"), this.words([["前の写り", filmLook() === "old", () => setLook("old")], ["新しい写り", filmLook() === "new", () => setLook("new")]]))] : []),
+      ...(st.film ? [line(L("Film look", "写り"), this.words([["前の写り", filmLook() === "old", () => setLook("old")], ["新しい写り", filmLook() === "new", () => setLook("new")], ["本物寄せ", filmLook() === "real", () => setLook("real")]]))] : []),
       line(L("Edits", "設定"), this.words([
         [L("Copy", "コピー"), false, () => {
-          const { crop, focus, ...rest } = clone(this.params); // ピントの位置は写真ごとなので、切り抜きと同じく持ち出さない
+          const { crop, focus, flash, ...rest } = clone(this.params); // ピントの位置と、撮った時の印（フラッシュ）は写真ごとなので、切り抜きと同じく持ち出さない
           pref("clipboard", rest);
           toast("直しをコピーしました。ほかの写真で貼り付けできます（切り抜きは含めません）");
           this.renderPanel();
         }, { act: true }],
         [L("Paste", "ペースト"), false, () => {
-          this.params = { ...mergeParams(clip), crop: this.params.crop, focus: this.params.focus };
+          this.params = { ...mergeParams(clip), crop: this.params.crop, focus: this.params.focus, ...shotMarks(this.params) };
           this.engine.setParams(this.params);
           bridge.haptic("confirm");
           redraw();
         }, { act: true, disabled: !clip }],
         [L("Reset all", "すべて初期化"), false, () => {
-          this.params = { ...defaultParams(), ...AUTO };
+          this.params = { ...defaultParams(), ...AUTO, ...shotMarks(this.params) };
           this.engine.setParams(this.params);
           bridge.haptic("detent");
           redraw();
@@ -722,7 +765,7 @@ export class Editor {
         h("span", { class: "ed-row-k" }, L("Delete this photo", "この写真を削除")), h("small", {}, "元の RAW を消します。元に戻せません")),
       h("p", { class: "ed-shot num" }, this.shot || ""),
     ];
-    if (st.film) return [h("p", { class: "note ed-film-note" }, "写ルンですで現像しています。フィルムと写真屋の処理で描きます。明るい外は、撮った時の光の量のまま写ります。暗い所は、写る明るさまで持ち上げます。"), ...tail];
+    if (st.film) return [h("p", { class: "note ed-film-note" }, filmLook() === "real" ? "写ルンですで現像しています。本物の写ルンですの写真から、色と明るさの決まりを割り出して描いています。" : "写ルンですで現像しています。フィルムと写真屋の処理で描きます。明るい外は、撮った時の光の量のまま写ります。暗い所は、写る明るさまで持ち上げます。"), ...tail];
     // 前に直した写真が、一覧から外したルック（Nostalgia など）のままなら、その札も出す（選び直すまでそのまま使える）
     const listed = [...SUN_CORES, ...SOLO_CORES];
     const ids = [...listed, ...(st.sun && !listed.includes(st.sun) ? [st.sun] : [])];
@@ -936,20 +979,30 @@ export class Editor {
   }
 
   async doExport(maxSide, copyLocation) {
-    const item = this.item;
+    const item = this.item, key = this.key;
+    // 待つ間に戻ったり、別の写真を開いたりしたら、書き出さない（別の写真が、この写真の名前で保存されるのを防ぐ。2026-12-23）
+    const still = () => {
+      if (this.item !== item || this.loading) throw new Error("書き出す前に写真を閉じました。もう一度書き出してください");
+    };
     toast("書き出しています…", [], 0);
     await new Promise((r) => setTimeout(r, 40));
     try {
-      if (this.bokehOn()) await this.ensureDepth(); // ぼけの距離の地図がまだなら、待ってから書き出す
+      still();
+      if (this.engine.needsReopen()) await this.reopen();
+      still();
+      if (this.needDepth()) await this.ensureDepth(); // 距離の地図がまだなら、待ってから書き出す（ぼけ・写ルンですの「本物寄せ」）
+      still();
+      const p = clone(this.params); // 書き出す時の値（この先の待ちの間に、別の写真へ移る事があるため）
       const blob = await this.engine.exportJpeg({ maxSide, quality: 0.95 });
       const name = (item.name || "photo").replace(/\.[^.]+$/, "") + "_sunglasses.jpg";
-      const p = this.params;
       const note = bridge.recordNote(`Sunglasses: ${this.lookLabel(p)}, exposure ${p.exposure >= 0 ? "+" : ""}${p.exposure.toFixed(2)}`, p);
       const res = await bridge.saveJpeg(blob, { name, folder: "DCIM/Camera", item, copyLocation, note });
       if (!res.ok) throw new Error(res.error || "保存できませんでした");
       bridge.haptic("confirm");
       toast("書き出しました", res.uri ? [["見る", () => bridge.view(res.uri)], ["送る", () => bridge.share(res.uri)]] : [], 6000);
-      setEdit(this.key, { params: clone(this.params), exported: res.uri || true });
+      const exported = res.uri || true;
+      if (this.item === item) setEdit(key, { params: clone(this.params), exported });
+      else getEdit(key).then((s) => setEdit(key, { ...(s || { params: p }), exported })); // もう別の写真を開いている: 書き出した印だけ足す
     } catch (e) {
       bridge.haptic("reject");
       toast(`書き出せませんでした。（${e.message}）`, [], 8000);

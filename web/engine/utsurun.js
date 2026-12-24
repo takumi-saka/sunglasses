@@ -119,12 +119,18 @@ export const P_OLD = { bias: -0.0004220561119493123, sat: 0.7115008110329925,
 // 変えたのは 5 つ: 影の青緑かぶりを抜く [0][1]／明るい所の桃色を弱める [4][5]／明るい所の色の濃さ [8]／明るい青の色あいと濃さ [9][10]
 export const P_OLD_FLASH = { fin: [-0.2, -1.5, -2.02, -3.24, 0.9, -1.5, 1.135, 0.86, 0.7, -5, 0.68, 7.1, 19.41, 4.18, 1.252, -4, 1, 0, 1, 40], vig: 0.75, flare: 0.04, flash_g: 1.7, flash_span: 1.05, flash_cs: 0.5, flash_up: 0.03, flash_upg: 0.1 }; // vig から後ろ = 部屋の明かりを拾ったコマ（明暗の幅がせまい）だけ暗い側を沈め、端を落とす。暗い部屋のコマは沈めない（本物の明るさの並びに合わせた。2026-12-16）。その前の 2 つ = 終わりの 2 つ = 明るくて色のうすい暖色を本物の色あい（50〜58 度）へ寄せる強さと目あて。後ろの回し [11] が足されるので目あては 40 と低めに置く（測ると 54 度前後に着く。2026-12-16）
 // アプリでは、選んでいない間は「前の写り」（出先で写りが急に変わらないように）。確かめの道具（dev/check.html）は、指定が無ければ新しい写りに切り替えてから描く
-let OLD_LOOK = false;
-try { OLD_LOOK = JSON.parse(localStorage.getItem("sg:filmLook")) !== "new"; } catch {}
-export const filmLook = () => (OLD_LOOK ? "old" : "new");
+// 2026-12-23 "real" = 逆算の写り（下書き。uts-real.js・uts-real-gl.js）。選んだ時だけ、別の流れで描く。前の写り・新しい写りの式は通らない
+let OLD_LOOK = false, REAL_LOOK = false;
+try {
+  const v = JSON.parse(localStorage.getItem("sg:filmLook"));
+  REAL_LOOK = v === "real";
+  OLD_LOOK = v !== "new" && !REAL_LOOK;
+} catch {}
+export const filmLook = () => (REAL_LOOK ? "real" : OLD_LOOK ? "old" : "new");
 export function setFilmLook(v) {
-  OLD_LOOK = v !== "new";
-  try { localStorage.setItem("sg:filmLook", JSON.stringify(OLD_LOOK ? "old" : "new")); } catch {}
+  REAL_LOOK = v === "real";
+  OLD_LOOK = v !== "new" && !REAL_LOOK;
+  try { localStorage.setItem("sg:filmLook", JSON.stringify(filmLook())); } catch {}
 }
 export const TUNE = {};
 // 2026-12-16 フラッシュの白い板: 緑が上限に届いた所の光を、赤・青に残った陰影から見積もって戻す（地図は wasm/raw.cpp の makeOverMap）。

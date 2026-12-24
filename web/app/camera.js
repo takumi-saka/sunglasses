@@ -14,9 +14,11 @@
 import * as C from "../engine/color.js";
 import { defaultParams, lookParams, sunCoreOf, SOLO_CORES, SUN_CORES } from "../engine/engine.js";
 import * as UT from "../engine/utsurun.js";
+import { readDepth } from "../engine/depth.js";
 
 // 撮る画面の地の色（枠の外）。ルックの持ち味に合わせた、暗くて落ち着いた色。白い字が読める暗さにそろえてある
 const THEME = { cinema: "#22201a", aftersun3: "#321d18", deepblue: "#14213a", aqua: "#0f2b2c", warm: "#30260f", film: "#15291c", none: "#161616" };
+import { keepDepth } from "./depth-memo.js";
 import * as bridge from "./bridge.js";
 import { pref, setEdit } from "./store.js";
 import { h, ring, sheet, toast } from "./ui.js";
@@ -51,6 +53,7 @@ const ISO_FULL = [25, 50, 100, 200, 400, 800, 1600, 3200, 6400, 12800, 25600];
 const WB_PRESETS = [["daylight", "晴れ"], ["cloudy", "くもり"], ["shade", "日陰"], ["incandescent", "電球"], ["fluorescent", "蛍光灯"]];
 const FOCUS_M = [0.1, 0.15, 0.2, 0.3, 0.5, 0.7, 1, 1.5, 2, 3, 5, 10, Infinity];
 const FOCUS_MAJOR = [0.1, 0.2, 0.5, 1, 2, 5, Infinity];
+const FILM_FOCUS_M = 2; // 写ルンですの固定ピント（m）。本物は 1m より近い物がぼけ、奥ははっきりする
 // 2026-11-26 AF（連続・1回）は設定の表へ移した。数字の列は、この 4 つと、露出・Sun Level
 const PRO = [["s", "S", "シャッター速度"], ["iso", "ISO", "ISO感度"], ["wb", "WB", "ホワイトバランス"], ["focus", "ピント", "ピント"]];
 const near = (a, b) => Math.abs(log2(a / b)) < 0.02;
@@ -200,8 +203,8 @@ export class Camera {
     el.replaceChildren(
       h("div", { class: "cam-phead" }, kind(!this.film, "Sunglasses", () => this.setFilm(false)), kind(this.film, "写ルンです", () => this.setFilm(true)),
         h("button", { class: "cam-done", onClick: () => this.toggleLooks(false) }, "完了")),
-      this.film ? h("div", {}, h("p", { class: "cam-looks-note" }, "写ルンですの写りで撮ります。前の写り（先週まで）と新しい写りを、下から選べます。"),
-        h("div", { class: "cam-phead cam-film-look" }, kind(UT.filmLook() === "old", "前の写り", () => { UT.setFilmLook("old"); this.toggleLooks(true); }), kind(UT.filmLook() === "new", "新しい写り", () => { UT.setFilmLook("new"); this.toggleLooks(true); })))
+      this.film ? h("div", {}, h("p", { class: "cam-looks-note" }, "写ルンですの写りで撮ります。写りは下から選べます。本物寄せは、本物の写真から割り出した写りです。"),
+        h("div", { class: "cam-phead cam-film-look" }, kind(UT.filmLook() === "old", "前の写り", () => { UT.setFilmLook("old"); this.toggleLooks(true); }), kind(UT.filmLook() === "new", "新しい写り", () => { UT.setFilmLook("new"); this.toggleLooks(true); }), kind(UT.filmLook() === "real", "本物寄せ", () => { UT.setFilmLook("real"); this.toggleLooks(true); })))
         : h("div", { class: "cam-look-row" },
           tile("cinema", this.cinema, () => this.setLook(!this.cinema, SOLO_CORES.includes(this.sun) ? null : this.sun)),
           // 足す Aftersun と、単独の Warm。選んでいる物をもう一度たたくと外れる
@@ -234,7 +237,8 @@ export class Camera {
       h("div", { class: "cam-phead" }, h("b", {}, "設定"), h("button", { class: "cam-done", onClick: () => this.toggleSets(false) }, "完了")),
       pick("ガイド", this.film ? [["3:2", "3:2"]] : FRAMES, this.film ? "3:2" : s.frame, (v) => this.setSetting("frame", v)),
       pick("タイマー", [[0, "オフ"], [3, "3秒"], [10, "10秒"]], s.timer, (v) => this.setSetting("timer", v)),
-      pick("AF", [["continuous", "連続"], ["single", "1回"]], this.pro.af, (v) => {
+      // 「本物寄せ」では、AF（写ルンですでは効かない）の代わりに、固定ピントの切り替えを出す
+      this.film && UT.filmLook() === "real" ? sw("ピントを固定", "本物と同じ。1mより近い物はぼける", s.filmFocus === "fix", (v) => this.setSetting("filmFocus", v ? "fix" : "auto")) : pick("AF", [["continuous", "連続"], ["single", "1回"]], this.pro.af, (v) => {
         if (v === this.pro.af) return;
         this.setPro("af", v);
         bridge.haptic("tick");
@@ -616,7 +620,7 @@ export class Camera {
       // 開くたびに、手で決めた値を渡し直す（全部自動のときも、前のレンズで手で決めた値が残らないように）
       this.sendManual();
     } else if (d.state === "info") {
-      this.live = { exposure: d.exposure, iso: d.iso, focus: d.focus, wbGains: d.wbGains };
+      this.live = { exposure: d.exposure, iso: d.iso, focus: d.focus, af: d.af, wbGains: d.wbGains };
       // 「晴れ」と「電球」のときの白の倍率を覚える（色温度を K で決めるときの物差し）。切り替えた直後の画は前の色なので使わない
       const mode = this.measuringMode || (typeof this.pro.wb === "string" ? this.pro.wb : null);
       if ((mode === "daylight" || mode === "incandescent") && Array.isArray(d.wbGains) && this.cam && performance.now() - (this.wbChangedAt || 0) > 450) {
@@ -1173,6 +1177,24 @@ export class Camera {
     c.fill();
   }
 
+  // ---------- 写ルンですの「本物寄せ」の固定ピント ----------
+  // 本物はピントを合わせない。設定の「ピントを固定」を選んだ時だけ（最初はオフ。近くの物が毎回ぼけるのは使いにくいため）、自動のピントが 2m より近ければ、シャッターの瞬間に約 2m へ動かして撮る（2m より遠い物を撮る時は何もしない）。
+  // 撮る画面は自動のまま（合っている距離を、フラッシュの光の強さを決めるのに使う）
+  // フラッシュで、25cm（4）より近く、ピントがまだ迷っている時（af が 2・4 でない）は固定しない。固定を送ると、アプリ本体（shootOnce）が
+  // 「合っている」と受け取って、光の下げ幅の限りを 1/16 から 1/100 に広げ、読み違えていた時に暗く写るため。ここだけ避ければ、光の量は固定しない時と必ず同じになる。
+  // その時は今までどおりに撮る
+  fixFocus(flash) {
+    const k = this.caps(), l = this.live || {}, f = l.focus;
+    if (flash && f > 4 && l.af !== 2 && l.af !== 4) return false;
+    return this.film && this.v3 && UT.filmLook() === "real" && this.settings.filmFocus === "fix" && k.sensor && k.minFocus > 1 / FILM_FOCUS_M && f > 1 / FILM_FOCUS_M;
+  }
+  releaseFocus() {
+    if (!this.focusFixed) return;
+    this.focusFixed = false;
+    this.focusBackAt = performance.now();
+    this.sendManual();
+  }
+
   // ---------- 撮る ----------
   async shoot() {
     if (!this.active || this.busy || !this.opened) return;
@@ -1191,8 +1213,14 @@ export class Camera {
     const land = this.deg === 90 || this.deg === 270;
     // フラッシュをたく時は、ライトを光らせて 1 枚撮る（窓口 版 6 から。ライトの無いカメラはふつうに撮る）
     const flash = !!this.settings.flash && bridge.bridgeVersion() >= bridge.FLASH_BRIDGE && (this.opened || {}).flash !== false;
+    // 固定ピントで撮ったすぐ後は、自動のピントが距離を測り直すまで待つ（測る前に光らせると、近い物が真っ白に飛ぶ）
+    const back = (this.focusBackAt || -1e9) + 900 - performance.now();
+    if (back > 0) await new Promise((r) => setTimeout(r, back));
+    if (!this.active) return void (this.busy = false); // 待つ間に撮る画面を閉じたら、撮らない
+    const fix = this.fixFocus(flash);
     this.pendingLook = this.film ? {
       // 写ルンです: 明るさは合わせない（光の量から計算する）。写る範囲は 32mm 相当・3:2
+      // 近い物のぼけは、撮る時に決まる（「ピントを固定」にすれば本当にぼける。ふだんは固定せず、くっきり撮る）。現像では足さない
       ...this.lookP(), exposure: 0, flash, crop: UT.frameCrop(land ? 4 : 3, land ? 3 : 4, 1 / this.filmZoom()),
     } : {
       ...this.lookP(), flash,
@@ -1200,18 +1228,27 @@ export class Camera {
       // 拡大して撮った写真は、開いた時にその倍率で真ん中を切り抜く（RAW には全体が残る。切り抜きの画面で戻せる）
       ...(this.zoom > 1 ? { crop: { cx: 0.5, cy: 0.5, w: 1 / this.zoom, h: 1 / this.zoom, angle: 0 } } : {}),
     };
+    if (fix) {
+      this.focusFixed = true;
+      bridge.cameraCall("cameraSetManual", JSON.stringify({ af: "continuous", wb: "auto", focus: 1 / FILM_FOCUS_M }));
+      // フラッシュは間を置かずに撮る（光の強さは、直前まで合っていた距離で決まる。間を置くと 2m と読まれて、近い物が真っ白に飛ぶ）。
+      // フラッシュなしは、レンズが止まるのを待つ
+      if (!flash) await new Promise((r) => setTimeout(r, 250));
+      if (!this.active) return void ((this.busy = false), (this.focusFixed = false));
+    }
     bridge.haptic("confirm");
     this.view.classList.add("is-flash");
     setTimeout(() => this.view.classList.remove("is-flash"), 140);
     // 写ルンですは、本物と同じに 1 回だけ光る（窓口 版 7 から）。サングラスは、予備の発光で明るさを決めてから光る
     const once = flash && this.film && bridge.bridgeVersion() >= bridge.FLASH_ONCE_BRIDGE;
     bridge.cameraCall(once ? "cameraCaptureFlashOnce" : flash ? "cameraCaptureFlash" : "cameraCapture", this.settings.sound);
-    this.capturedTimer = setTimeout(() => (this.busy = false), flash ? 9000 : 4000);
+    this.capturedTimer = setTimeout(() => ((this.busy = false), this.releaseFocus()), flash ? 9000 : 4000);
   }
 
   async onCapturedEvent(d) {
     clearTimeout(this.capturedTimer);
     this.busy = false;
+    this.releaseFocus();
     if (!d) return;
     if (!d.ok) {
       bridge.haptic("reject");
@@ -1227,14 +1264,14 @@ export class Camera {
     this.updateCount();
     try {
       const res = await fetch(bridge.mediaUrl(item));
-      const t = await this.engine.decodeThumb(await res.arrayBuffer(), 256);
+      const t = await this.engine.decodeThumb(await res.arrayBuffer(), 256, look);
       // このレンズの絞りを覚える（撮る前の画面で、場面そのものの明るさを出すのに使う）
       if (t.meta && t.meta.aperture > 0 && this.cam) {
         const all = pref("cameraAperture") || {};
         if (all[this.cam.id] !== t.meta.aperture) pref("cameraAperture", { ...all, [this.cam.id]: t.meta.aperture });
       }
       const cv = document.createElement("canvas");
-      this.engine.renderThumb(t, look, cv);
+      this.engine.renderThumb(t, look, cv, look.core === UT.UTSURUN_CORE && UT.filmLook() === "real" ? params : null);
       shot.url = cv.toDataURL("image/jpeg", 0.85);
       this.els.thumb.style.backgroundImage = `url(${shot.url})`;
       this.els.thumb.classList.add("is-on");
@@ -1244,21 +1281,45 @@ export class Camera {
     if (this.settings.autoJpeg) this.queueJpeg(item, params);
   }
 
-  // 撮るたびに、ルックをかけた JPEG もギャラリーに保存する（選んだときだけ）
+  // 写ルンですの「本物寄せ」: 光の落ち方と空の見分けに使う距離を読む。読めない・25 秒たっても終わらない時は、距離の分だけ抜いて保存する（保存は止めない）
+  async realDepth(mine, it) {
+    try {
+      const d = await Promise.race([readDepth(this.engine.depthInput()), new Promise((_, no) => setTimeout(() => no(new Error("時間切れ")), 25000))]);
+      if (!mine()) return;
+      this.engine.setDepth(d.data, d.width, d.height);
+      if (UT.filmLook() === "real") keepDepth(bridge.keyOf(it), this.engine.depth); // 一覧の小さな画も、同じ距離で描けるようにする
+    } catch (e) {
+      console.warn("real depth", e);
+    }
+  }
+
+  // 撮った 1 枚から JPEG を作る。途中で編集画面が開いたら null（エンジンの中の写真が替わっているので、作らない）
+  async makeJpeg(it, p) {
+    const e = this.engine, buf = await (await fetch(bridge.mediaUrl(it))).arrayBuffer();
+    if (e.held) return null;
+    const im = await e.openRaw(buf, { core: p.core, still: () => !e.held }), mine = () => !e.held && e.image === im;
+    if (!im) return null;
+    e.setParams(p);
+    if (p.core === UT.UTSURUN_CORE && UT.filmLook() === "real") await this.realDepth(mine, it);
+    return mine() ? e.exportJpeg({ maxSide: 0, quality: 0.95 }) : null;
+  }
+
+  // 撮るたびに、ルックをかけた JPEG もギャラリーに保存する（選んだときだけ）。編集画面が開いている間は待ち、閉じてから、はじめから作る（2026-12-23）
   queueJpeg(item, params) {
     this.jpegQueue.push({ item, params });
     if (this.jpegBusy) return;
     this.jpegBusy = true;
     (async () => {
       while (this.jpegQueue.length) {
-        const { item: it, params: p } = this.jpegQueue.shift();
+        await this.engine.whenFree();
+        const { item: it, params: p } = this.jpegQueue[0];
         try {
-          const buf = await (await fetch(bridge.mediaUrl(it))).arrayBuffer();
-          await this.engine.openRaw(buf);
-          this.engine.setParams(p);
-          const blob = await this.engine.exportJpeg({ maxSide: 0, quality: 0.95 });
+          const blob = await this.makeJpeg(it, p);
+          if (!blob) continue;
+          this.jpegQueue.shift();
           await bridge.saveJpeg(blob, { name: it.name.replace(/\.dng$/i, ".jpg"), folder: "DCIM/Camera", item: it, note: bridge.recordNote("Sunglasses shot", p) });
         } catch (e) {
+          if (this.jpegQueue[0] && this.jpegQueue[0].item === it) this.jpegQueue.shift();
           toast("JPEG を作れませんでした。（" + e.message + "）");
         }
       }

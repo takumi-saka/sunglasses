@@ -30,6 +30,11 @@ async function boot() {
     onSaved: (key) => library.markEdited(key),
   });
   let shotSinceList = false;
+  // 写ルンですの「本物寄せ」を、この端末で描けなかった時（前の写りには、もう戻っている）
+  engine.onRealError = (m) => {
+    toast(`本物寄せは、このスマホでは描けませんでした。前の写りに戻しました。（${m.slice(0, 80)}）`);
+    if (editor.item) editor.renderPanel();
+  };
   const camera = new Camera(engine, {
     onBack: () => showLibrary(),
     onOpenItem: (item, thumb) => {

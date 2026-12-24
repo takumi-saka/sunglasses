@@ -50,3 +50,35 @@ export function shotInfo(buf) {
   }
   return out;
 }
+
+// 生データ（DNG）の、黒から白までの刻みの数（10 ビットなら約 959）。書いていなければ 0
+export function rawSpan(buf) {
+  try {
+    const u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf), dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength), len = u8.length, mark = dv.getUint16(0), le = mark === 0x4949;
+    if (!le && mark !== 0x4d4d) return 0;
+    const u16 = (p) => dv.getUint16(p, le), u32 = (p) => dv.getUint32(p, le);
+    const read = (at, depth) => {
+      if (at <= 0 || at + 2 > len) return 0;
+      let white = 0, black = 0, subs = null;
+      for (let i = 0, n = u16(at); i < n; i++) {
+        const e = at + 2 + i * 12;
+        if (e + 12 > len) break;
+        const tag = u16(e), type = u16(e + 2), c = u32(e + 4), val = (sz) => (sz * c > 4 ? u32(e + 8) : e + 8);
+        if (tag === 0xc61d) white = type === 3 ? u16(val(2)) : type === 4 ? u32(val(4)) : 0;
+        else if (tag === 0xc61a) {
+          const p = val(type === 3 ? 2 : type === 4 ? 4 : 8);
+          black = type === 3 ? u16(p) : type === 4 ? u32(p) : type === 5 ? u32(p) / (u32(p + 4) || 1) : 0;
+        } else if (tag === 0x14a && depth === 0) subs = [val(4), Math.min(c, 8)];
+      }
+      if (white > black) return white - black;
+      for (let i = 0; subs && i < subs[1]; i++) {
+        const r = read(u32(subs[0] + i * 4), 1);
+        if (r) return r;
+      }
+      return 0;
+    };
+    return read(u32(4), 0);
+  } catch (e) {
+    return 0;
+  }
+}

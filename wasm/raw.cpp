@@ -7,6 +7,7 @@
 #include <emscripten/emscripten.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -14,6 +15,7 @@
 #include <vector>
 
 #include "libraw/libraw.h"
+#include "libraw/libraw_internal.h"
 
 namespace {
 LibRaw* R = nullptr;
@@ -60,6 +62,11 @@ float beF(const uint8_t* p) {
   return f;
 }
 
+// 下の四隅の補正で、端数を四捨五入した時に上へ動いた画素の印（1 画素 1 ビット。拾い直しを頼まれた時だけ作る）。
+// 見本の道具は端数を切り捨てている。写りの数字は見本の画の上で決めたので、拾い直しでは印の付いた画素を 1 下げて、同じ値にする
+bool upOn = false;
+std::vector<uint8_t> upBits;
+
 int applyGainMaps() {
   const auto& op = R->imgdata.color.dng_levels.rawopcodes[1];  // OpcodeList2
   ushort* raw = R->imgdata.rawdata.raw_image;
@@ -102,7 +109,12 @@ int applyGainMaps() {
         auto at = [&](uint32_t y, uint32_t x) { return g[size_t(std::min(y, nv - 1)) * nh + std::min(x, nh - 1)]; };
         float gain = (at(y0, x0) * (1 - tx) + at(y0, x0 + 1) * tx) * (1 - ty) + (at(y0 + 1, x0) * (1 - tx) + at(y0 + 1, x0 + 1) * tx) * ty;
         float v = (row[c] - black) * gain + black;
-        row[c] = ushort(std::min(std::max(v, 0.0f), 65535.0f) + 0.5f);
+        v = std::min(std::max(v, 0.0f), 65535.0f);
+        row[c] = ushort(v + 0.5f);
+        if (upOn && row[c] > v) {
+          size_t i = size_t(row - raw) + c;
+          upBits[i >> 3] |= uint8_t(1 << (i & 7));
+        }
       }
     }
     applied++;
@@ -428,6 +440,379 @@ void makeOverMap() {
 }
 }  // namespace
 
+// ---- 明るい所の拾い直し（2026-12-23・下書き。既定では切ってある）----
+// 見本: _work/写ルンです/逆算_20261222/hlrec.py（同じ計算）。
+// LibRaw（highlight=0）は、白の倍率を掛けたあと「緑が飛ぶ高さ」で赤・青も切る。赤は 1.1〜1.2 段、青は .6〜1 段、まだ飛んでいない情報が残っている。
+// ここでは切る前の値から 3 色を作り直す。①緑だけ飛んだ所は、残っている赤と青から緑を求める ②青が飛んだ所は赤から、赤だけ飛んだ所は青から
+// ③3 色とも飛んだ所は「飛んだ」印を付ける。描き足しはしない。
+// 渡し方: sg_pixels() の画は変えない。拾い直した光の画を、もう 1 枚別に渡す（1 ます = RAW の 2×2。向きは出来上がる画と同じ）。
+//   recMap  = カメラの 3 色（端末の白 × sg_rec_make に渡した倍率。1 = いままで切っていた高さ。それを超える所もある）。RGB9_E5（WebGL2 の UNSIGNED_INT_5_9_9_9_REV でそのまま渡せる）
+//             2×2 をまとめただけで、色の補間をしない（暗い所のざらつきが、補間で赤・青に寄らない。見本の式もこの画の上で決めた）
+//   recFull = 3 色とも飛んだ印（0〜255）。どこも飛んでいなければ空
+//   recMat  = カメラの 3 色（端末の白を合わせた物。sg_rec_make に渡した倍率を掛ける前）→ ACES の行列（行ごと）
+namespace {
+int recOn = 0, recW = 0, recH = 0;
+float recMs = 0, recMat[9] = {0};
+std::vector<uint32_t> recMap;
+std::vector<uint8_t> recFull;
+
+struct RecPrep {  // 四隅の補正をかける前に取っておく物
+  bool ok = false;
+  int bw = 0, bh = 0, top = 0, left = 0, stride = 0, flip = 0;
+  int col[4] = {0};       // 2×2 の色（0 赤・1 緑・2 青）
+  int raw4[4] = {0};      // 同じく LibRaw の番号のまま（緑の 2 つ目 = 3）
+  float bk[4] = {0};      // 2×2 の位置ごとの黒
+  float hi[3] = {1, 1, 1};
+  float mul[4] = {0};     // 生の値 → 端末の白を合わせた 3 色 の倍率
+  std::vector<uint8_t> q;  // センサーの値（飛ぶ高さ = 1）。.8 より上を細かく刻む
+} rp;
+
+// 0〜1 の値を 1 バイトへ。明るい所の境目（.86〜.985）が大事なので、.8 より上を .0013 きざみにする
+inline uint8_t qEnc(float v) {
+  if (v <= 0) return 0;
+  return uint8_t(v < 0.8f ? v * 125.0f : std::min(100.0f + (v - 0.8f) * 775.0f, 255.0f) + 0.5f);
+}
+inline float qDec(int c) { return c < 100 ? c / 125.0f : 0.8f + (c - 100) / 775.0f; }
+
+// 速い log2 と 2 のべき（ずれは 1e-5 以下）
+inline float flog2(float x) {
+  uint32_t u;
+  std::memcpy(&u, &x, 4);
+  float e = float(int(u >> 23) - 127);
+  u = (u & 0x7fffff) | 0x3f800000;
+  float m;
+  std::memcpy(&m, &u, 4);
+  m -= 1.0f;
+  return e + m * (1.4426628f + m * (-0.7204878f + m * (0.4729156f + m * (-0.3239718f + m * (0.1913303f + m * (-0.0773144f + m * 0.0148654f))))));
+}
+inline float fexp2(float x) {
+  x = std::min(std::max(x, -60.0f), 60.0f);
+  int i = int(std::floor(x));
+  float f = x - i;
+  float p = 1.0f + f * (0.6931472f + f * (0.2402265f + f * (0.0555036f + f * (0.0096813f + f * 0.0014415f))));
+  uint32_t u = uint32_t(i + 127) << 23;
+  float s;
+  std::memcpy(&s, &u, 4);
+  return p * s;
+}
+inline float sst(float x, float a, float b) {
+  float t = std::min(std::max((x - a) / (b - a), 0.0f), 1.0f);
+  return t * t * (3 - 2 * t);
+}
+inline float lim(float z, float m) { return std::min(std::max(z, -m), m); }
+
+struct Grid {
+  int w = 0, h = 0;
+  std::vector<float> v;
+  void init(int W, int H) { w = W; h = H; v.assign(size_t(W) * H, 0); }
+  // 画の中の位置（0〜1）で読む（間はなめらかに）
+  float at(float fx, float fy) const {
+    float x = std::min(std::max(fx * w - 0.5f, 0.0f), float(w - 1)), y = std::min(std::max(fy * h - 0.5f, 0.0f), float(h - 1));
+    int x0 = std::min(int(x), std::max(w - 2, 0)), y0 = std::min(int(y), std::max(h - 2, 0)), x1 = std::min(x0 + 1, w - 1), y1 = std::min(y0 + 1, h - 1);
+    float tx = x - x0, ty = y - y0;
+    const float *a = &v[size_t(y0) * w], *b = &v[size_t(y1) * w];
+    return (a[x0] * (1 - tx) + a[x1] * tx) * (1 - ty) + (b[x0] * (1 - tx) + b[x1] * tx) * ty;
+  }
+};
+// 面積の平均で縮める（割り切れない大きさも、重なった分だけ数える）
+Grid shrinkTo(const Grid& a, int W, int H) {
+  if (W == a.w && H == a.h) return a;
+  Grid t, o;
+  t.init(W, a.h);
+  o.init(W, H);
+  auto pass = [](int n, int N, auto&& add) {
+    double r = double(n) / N;
+    for (int i = 0; i < N; i++) {
+      double s = i * r, e = (i + 1) * r;
+      for (int j = int(s); j < n && j < e; j++) {
+        double c = std::min(e, j + 1.0) - std::max(s, double(j));
+        if (c > 1e-9) add(i, j, float(c / r));
+      }
+    }
+  };
+  pass(a.w, W, [&](int i, int j, float c) { for (int y = 0; y < a.h; y++) t.v[size_t(y) * W + i] += c * a.v[size_t(y) * a.w + j]; });
+  pass(a.h, H, [&](int i, int j, float c) { float* d = &o.v[size_t(i) * W]; const float* s = &t.v[size_t(j) * W]; for (int x = 0; x < W; x++) d[x] += c * s[x]; });
+  return o;
+}
+void gauss(Grid& a, float sg) {
+  int r = std::max(1, int(std::lround(sg * 4)));
+  std::vector<float> k(r + 1);
+  float s = 0;
+  for (int i = 0; i <= r; i++) { k[i] = std::exp(-0.5f * i * i / (sg * sg)); s += i ? 2 * k[i] : k[i]; }
+  for (auto& x : k) x /= s;
+  const int w = a.w, h = a.h;
+  std::vector<float> pad(w + 2 * r), t(a.v.size());
+  for (int y = 0; y < h; y++) {
+    const float* src = &a.v[size_t(y) * w];
+    for (int x = -r; x < w + r; x++) pad[x + r] = src[std::min(std::max(x, 0), w - 1)];
+    float* d = &t[size_t(y) * w];
+    for (int x = 0; x < w; x++) {
+      const float* p = &pad[x + r];
+      float v = k[0] * p[0];
+      for (int i = 1; i <= r; i++) v += k[i] * (p[i] + p[-i]);
+      d[x] = v;
+    }
+  }
+  for (int y = 0; y < h; y++) {
+    float* d = &a.v[size_t(y) * w];
+    const float* c = &t[size_t(y) * w];
+    for (int x = 0; x < w; x++) d[x] = k[0] * c[x];
+    for (int i = 1; i <= r; i++) {
+      const float *u = &t[size_t(std::max(y - i, 0)) * w], *b = &t[size_t(std::min(y + i, h - 1)) * w];
+      for (int x = 0; x < w; x++) d[x] += k[i] * (u[x] + b[x]);
+    }
+  }
+}
+// 手がかりのある所（重み W）の値を、手がかりの無い所へ、広い所から狭い所へ順に流し込む。wz = W × 値
+Grid spreadMap(const Grid& W, const Grid& wz, float p0, float mx, int fw, int fh, float k1) {
+  static const float SG[4] = {160, 54, 18, 6};
+  Grid p;
+  p.init(W.w, W.h);
+  std::fill(p.v.begin(), p.v.end(), p0);
+  for (float s0 : SG) {
+    float s = s0 * k1;
+    int k = std::max(1, int(s / 3));
+    int gw = std::min(W.w, std::max(8, fw / k)), gh = std::min(W.h, std::max(8, fh / k));
+    Grid D = shrinkTo(W, gw, gh), Z = shrinkTo(wz, gw, gh);
+    float sg = s * gw / fw;
+    gauss(D, sg);
+    gauss(Z, sg);
+    for (int y = 0; y < p.h; y++)
+      for (int x = 0; x < p.w; x++) {
+        float fx = (x + 0.5f) / p.w, fy = (y + 0.5f) / p.h, d = D.at(fx, fy), t = sst(d, .001f, .02f);
+        if (t <= 0) continue;
+        float& o = p.v[size_t(y) * p.w + x];
+        o += t * (Z.at(fx, fy) / (d + 1e-9f) - o);
+      }
+  }
+  if (mx > 0)
+    for (auto& v : p.v) v = p0 + lim(v - p0, mx);
+  return p;
+}
+
+// 四隅の補正の前に呼ぶ: センサーの値そのもの（どの色が飛んでいるか）を控える
+void recPrepare() {
+  rp = RecPrep();
+  const ushort* raw = R->imgdata.rawdata.raw_image;
+  const auto& S = R->imgdata.sizes;
+  const auto& C = R->imgdata.color;
+  if (!raw || R->imgdata.idata.filters < 1000 || R->imgdata.idata.colors != 3) return;  // 2×2 の並びの RAW だけ
+  rp.bw = S.width / 2; rp.bh = S.height / 2;
+  if (rp.bw < 64 || rp.bh < 64) return;
+  rp.top = S.top_margin; rp.left = S.left_margin; rp.stride = S.raw_pitch / 2; rp.flip = S.flip;
+  float black = 0;
+  int seen[3] = {0, 0, 0};
+  for (int i = 0; i < 4; i++) {
+    int c = R->COLOR(i >> 1, i & 1);
+    rp.raw4[i] = c; rp.col[i] = c == 3 ? 1 : c;
+    if (rp.col[i] < 0 || rp.col[i] > 2) return;
+    seen[rp.col[i]]++;
+    float b = float(C.black) + C.cblack[c];
+    if (C.cblack[4] && C.cblack[5]) b += C.cblack[6 + ((i >> 1) % C.cblack[4]) * C.cblack[5] + (i & 1) % C.cblack[5]];
+    rp.bk[i] = b; black += b / 4;
+  }
+  if (seen[0] != 1 || seen[1] != 2 || seen[2] != 1) return;
+  const float span = float(C.maximum) - black;
+  if (span <= 0) return;
+  const float inv = 1 / span;
+  // カメラによっては白の上限より手前で頭打ちになる。山が立っている所を、本当に飛ぶ高さとみなす
+  const int NB = 4096;
+  std::vector<uint32_t> hist(NB * 3, 0);
+  float top[3] = {0, 0, 0};
+  auto each = [&](auto&& f) {
+    size_t o = 0;
+    for (int by = 0; by < rp.bh; by++) {
+      const ushort *r0 = raw + size_t(rp.top + by * 2) * rp.stride + rp.left, *r1 = r0 + rp.stride;
+      for (int bx = 0; bx < rp.bw; bx++, o += 3) {
+        float v[4] = {(r0[bx * 2] - rp.bk[0]) * inv, (r0[bx * 2 + 1] - rp.bk[1]) * inv, (r1[bx * 2] - rp.bk[2]) * inv, (r1[bx * 2 + 1] - rp.bk[3]) * inv};
+        float c[3] = {0, 0, 0};
+        for (int i = 0; i < 4; i++) c[rp.col[i]] = std::max(c[rp.col[i]], v[i]);
+        f(o, c);
+      }
+    }
+  };
+  each([&](size_t, const float* c) {
+    for (int k = 0; k < 3; k++) { top[k] = std::max(top[k], c[k]); hist[k * NB + std::min(int(c[k] * (NB - 1)), NB - 1)]++; }
+  });
+  const double N = double(rp.bw) * rp.bh;
+  for (int k = 0; k < 3; k++) {
+    if (!(top[k] > .5f && top[k] < .985f)) continue;
+    double n = 0;
+    for (int i = int(top[k] * .985f * (NB - 1)) + 1; i < NB; i++) n += hist[k * NB + i];
+    if (n / N > 5e-4) rp.hi[k] = top[k];
+  }
+  rp.q.resize(size_t(rp.bw) * rp.bh * 3);
+  const float ih[3] = {1 / rp.hi[0], 1 / rp.hi[1], 1 / rp.hi[2]};
+  each([&](size_t o, const float* c) { for (int k = 0; k < 3; k++) rp.q[o + k] = qEnc(c[k] * ih[k]); });
+  rp.ok = true;
+}
+
+// 現像のあと（LibRaw が使った倍率が決まってから。生の値はまだ残っている）に呼ぶ
+void recScale() {
+  const auto& C = R->imgdata.color;
+  if (!rp.ok) return;
+  rp.ok = false;
+  // scale_colors のあと: pre_mul は最小の色を 1 にした倍率、maximum は黒を引いた上限。その積が、LibRaw が掛けた倍率と同じ
+  if (!R->imgdata.rawdata.raw_image || C.maximum <= 0) return;
+  for (int i = 0; i < 4; i++) rp.mul[i] = C.pre_mul[rp.raw4[i]] / float(C.maximum) * (rp.col[i] == 1 ? 0.5f : 1.0f);
+  for (int i = 0; i < 4; i++) if (!(rp.mul[i] > 0)) return;
+  for (int i = 0; i < 3; i++)
+    for (int j = 0; j < 3; j++) {
+      double s = 0;
+      for (int k = 0; k < 3; k++) s += LibRaw_constants::aces_rgb[i][k] * C.rgb_cam[k][j];
+      recMat[i * 3 + j] = float(s);
+    }
+  rp.ok = true;
+}
+// 2×2 をまとめた、端末の白を合わせた 3 色。1 = いままで切っていた高さ
+inline void recCam(const ushort* raw, int by, int bx, float* a) {
+  const ushort *r0 = raw + size_t(rp.top + by * 2) * rp.stride + rp.left + bx * 2, *r1 = r0 + rp.stride;
+  const size_t i0 = r0 - raw, i1 = r1 - raw;
+  auto up = [](size_t i) { return (upBits[i >> 3] >> (i & 7)) & 1; };
+  a[0] = a[1] = a[2] = 0;
+  a[rp.col[0]] += (r0[0] - up(i0) - rp.bk[0]) * rp.mul[0];
+  a[rp.col[1]] += (r0[1] - up(i0 + 1) - rp.bk[1]) * rp.mul[1];
+  a[rp.col[2]] += (r1[0] - up(i1) - rp.bk[2]) * rp.mul[2];
+  a[rp.col[3]] += (r1[1] - up(i1 + 1) - rp.bk[3]) * rp.mul[3];
+}
+
+// フラッシュの色合わせを決めるための小さな画: 写真の真ん中 72%（全体で長い辺 450）。赤・青に倍率を掛け、飛ぶ高さ（1）で切ってから平均する。向きは生のまま
+std::vector<float> probeMap;
+int probeN = 0;
+void recProbe(float gr, float gb) {
+  probeMap.clear(); probeN = 0;
+  const ushort* raw = R->imgdata.rawdata.raw_image;
+  if (!rp.ok || !raw) return;
+  const double f = std::max(1.0, std::max(rp.bw, rp.bh) / 450.0);
+  const int W = int(rp.bw / f + 0.5), H = int(rp.bh / f + 0.5);
+  for (int y = int(H * .14); y < int(H * .86); y++)
+    for (int x = int(W * .14); x < int(W * .86); x++) {
+      int y0 = int(y * f), y1 = std::min(std::max(y0 + 1, int((y + 1) * f)), rp.bh), x0 = int(x * f), x1 = std::min(std::max(x0 + 1, int((x + 1) * f)), rp.bw);
+      float s[3] = {0, 0, 0}, a[3];
+      for (int by = y0; by < y1; by++)
+        for (int bx = x0; bx < x1; bx++) {
+          recCam(raw, by, bx, a);
+          a[0] *= gr; a[2] *= gb;
+          for (int c = 0; c < 3; c++) s[c] += std::min(std::max(a[c], 0.0f), 1.0f);
+        }
+      const float n = float((y1 - y0) * (x1 - x0));
+      for (int c = 0; c < 3; c++) probeMap.push_back(s[c] / n);
+      probeN++;
+    }
+}
+
+// 拾い直す。gr・gb = 端末の白のあとに赤・青に掛ける倍率（フラッシュの写真は、白い物の赤と青がそろう白で拾い直さないと、飛んだ所の色がずれる）
+void recMake(float gr, float gb) {
+  recMap.clear(); recFull.clear(); recW = recH = 0;
+  const ushort* raw = R->imgdata.rawdata.raw_image;
+  if (!rp.ok || !raw) return;
+  const int bw = rp.bw, bh = rp.bh;
+  const float k1 = std::max(bw, bh) / 1350.0f;
+  auto cam = [&](int by, int bx, float* a) {
+    recCam(raw, by, bx, a);
+    a[0] *= gr; a[2] *= gb;
+    for (int c = 0; c < 3; c++) a[c] = std::max(a[c], 1e-5f);
+  };
+  // 値ごとの重みを先に表にする
+  float QV[256], QS[256], QP[256];
+  for (int i = 0; i < 256; i++) {
+    float q = qDec(i), p = std::min(std::max(q / .86f, 0.0f), 1.0f);
+    QS[i] = sst(q, .93f, .985f); QV[i] = 1 - sst(q, .86f, .93f); QP[i] = p * p * p * p;
+  }
+  // 1 回目: 手がかり（飛ぶ手前の所の色の関係）を集める。手がかりはどのみち広くならすので、粗います目に足し込む
+  const int cell = std::max(1, int(6 * k1 / 3)), step = cell >= 6 ? 2 : 1;
+  const int gw = std::max(8, bw / cell), gh = std::max(8, bh / cell);
+  Grid Wb, Zb, Wr, Zr, Wg, Zxy, Zx;   // Zxy = 重み×y、Zx = 重み×x（p0 が決まってから y - p0·x にする）
+  for (Grid* g : {&Wb, &Zb, &Wr, &Zr, &Wg, &Zxy, &Zx}) g->init(gw, gh);
+  std::vector<float> cn(size_t(gw) * gh, 0);
+  double nTot = 0, sb = 0, sbz = 0, n0 = 0, X = 0, Y = 0, XX = 0, XY = 0, n1 = 0, wy = 0, wx = 0;
+  bool any = false;
+  for (int by = 0; by < bh; by += step) {
+    int gy = std::min(int(int64_t(by) * gh / bh), gh - 1);
+    for (int bx = 0; bx < bw; bx += step) {
+      const uint8_t* q = &rp.q[(size_t(by) * bw + bx) * 3];
+      size_t t = size_t(gy) * gw + std::min(int(int64_t(bx) * gw / bw), gw - 1);
+      cn[t] += 1; nTot += 1;
+      float vRB = QV[q[0]] * QV[q[2]];
+      if (vRB <= 0) continue;
+      float a[3];
+      cam(by, bx, a);
+      float lR = flog2(a[0]), lB = flog2(a[2]), d = lB - lR, z = lim(d, 2);
+      float w1 = vRB * QP[q[2]], w2 = vRB * QP[q[0]], w3 = vRB * QV[q[1]] * QP[q[1]];
+      Wb.v[t] += w1; Zb.v[t] += w1 * z; Wr.v[t] += w2; Zr.v[t] += w2 * z;
+      sb += w1; sbz += double(w1) * z;
+      if (w3 < 1e-6f) continue;
+      float x = lim(-d, 3), y = lim(flog2(a[1]) - lB, 3), e = y - .47f * x;
+      float n = w3 * fexp2(e * e * (-1.442695f / (2 * .22f * .22f)));
+      Wg.v[t] += n; Zxy.v[t] += n * y; Zx.v[t] += n * x;
+      n0 += n; X += double(n) * x; Y += double(n) * y; XX += double(n) * x * x; XY += double(n) * x * y;
+      if (std::fabs(x) < .35f) { n1 += n; wy += double(n) * y; wx += double(n) * x; }
+    }
+  }
+  for (Grid* g : {&Wb, &Zb, &Wr, &Zr, &Wg, &Zxy, &Zx})
+    for (size_t t = 0; t < cn.size(); t++) g->v[t] /= std::max(cn[t], 1.0f);
+  // 青が飛んだ所・赤が飛んだ所の 青/赤
+  float g0 = sb / nTot > 2e-4 ? float(sbz / sb) : 0.0f;
+  Grid pv = spreadMap(Wb, Zb, g0, 2, bw, bh, k1), pr = spreadMap(Wr, Zr, g0, 0, bw, bh, k1);
+  // 緑 = 青 × (赤/青)^p0 × 2^c
+  double kk = std::min(1.0, n0 / nTot / 3e-4), p0 = .47, c0 = 0;
+  if (kk > 0) {
+    X /= n0; Y /= n0; XX /= n0; XY /= n0;
+    p0 = .47 + kk * (std::min(std::max((XY - X * Y + .47 * .05) / (XX - X * X + .05), .3), .7) - .47);
+    c0 = kk * std::min(std::max(Y - p0 * X, -.2), .2);
+  }
+  for (size_t t = 0; t < Zxy.v.size(); t++) Zxy.v[t] -= float(p0) * Zx.v[t];
+  Grid pc = spreadMap(Wg, Zxy, float(c0), .08f, bw, bh, k1);
+  const float cw = float(std::min(1.0, n1 / nTot / 1e-4) * std::min(std::max((wy - .5 * wx) / (n1 + 1e-9), -.06), .06)), P0 = float(p0);
+  // 2 回目: 出来上がる画の向きで書く
+  const int flip = rp.flip;
+  recW = (flip & 4) ? bh : bw; recH = (flip & 4) ? bw : bh;
+  recMap.assign(size_t(recW) * recH, 0);
+  recFull.assign(size_t(recW) * recH, 0);
+  auto pack = [](const float* v) {  // RGB9_E5
+    float m = std::min(std::max(v[0], std::max(v[1], v[2])), 65000.0f);
+    uint32_t u;
+    std::memcpy(&u, &m, 4);
+    int e = std::max(-16, int(u >> 23) - 127) + 16;
+    u = uint32_t(151 - e) << 23;  // 2 の (24 - e) 乗
+    float k;
+    std::memcpy(&k, &u, 4);
+    if (int(m * k + 0.5f) >= 512) { k *= 0.5f; e++; }
+    uint32_t o = uint32_t(e) << 27;
+    for (int i = 0; i < 3; i++) o |= uint32_t(std::min(int(v[i] * k + 0.5f), 511)) << (9 * i);
+    return o;
+  };
+  for (int by = 0; by < bh; by++)
+    for (int bx = 0; bx < bw; bx++) {
+      const uint8_t* q = &rp.q[(size_t(by) * bw + bx) * 3];
+      float a[3];
+      cam(by, bx, a);
+      float sR = QS[q[0]], sG = QS[q[1]], sB = QS[q[2]];
+      if (sR > 0 || sG > 0 || sB > 0) {
+        const float fx = (bx + 0.5f) / bw, fy = (by + 0.5f) / bh, Rv = a[0], Gv = a[1], Bv = a[2];
+        float Rn = Rv, Bn = Bv;
+        if (sB > 0) Bn = Bv + sB * (std::min(std::max(Rv * fexp2(pv.at(fx, fy)), Bv), std::max(Bv, Rv)) - Bv);
+        if (sR > 0 && sB < 1) Rn = Rv + sR * (1 - sB) * (std::min(std::max(Bv * fexp2(-pr.at(fx, fy)), Rv), 2 * Rv) - Rv);
+        if (sG > 0) {
+          float xn = lim(flog2(Rn) - flog2(Bn), 3), t = sst(std::fabs(xn), .15f, .5f);
+          float Ge = Bn * fexp2((1 - t) * (.5f * xn + cw) + t * (P0 * xn + pc.at(fx, fy)));
+          a[1] = Gv + sG * (std::max(Gv, Ge) - Gv);
+        }
+        a[0] = Rn; a[2] = Bn;
+      }
+      int r = by, c = bx;  // 向き: 出来上がる画の (行, 列) → 生の (by, bx) の逆
+      if (flip & 1) c = bw - 1 - c;
+      if (flip & 2) r = bh - 1 - r;
+      if (flip & 4) std::swap(r, c);
+      size_t i = size_t(r) * recW + c;
+      recMap[i] = pack(a);
+      uint8_t al = uint8_t(sR * sG * sB * 255 + 0.5f);
+      if (al) { recFull[i] = al; any = true; }
+    }
+  if (!any) recFull.clear();
+}
+}  // namespace
+
 extern "C" {
 
 // ファイルの中身を渡して開く。buf は sg_close まで消さないこと（LibRaw は写さずに読む）
@@ -463,12 +848,19 @@ EMSCRIPTEN_KEEPALIVE int sg_flip() { return R ? R->imgdata.sizes.flip : 0; }
 EMSCRIPTEN_KEEPALIVE const uint8_t* sg_thumb_data() { return thumb ? thumb->data : nullptr; }
 EMSCRIPTEN_KEEPALIVE int sg_thumb_size() { return thumb ? (int)thumb->data_size : 0; }
 
+// 明るい所の拾い直しを使うか（既定 0 = 使わない。使わない時の出力は、足す前と 1 画素も変わらない）。sg_develop の前に呼ぶ
+EMSCRIPTEN_KEEPALIVE void sg_recover(int on) { recOn = on; }
+
 // 現像する（光の量の画を作る）。half=1 なら半分の大きさで読む（一覧の小さな画を速く作るため）
 EMSCRIPTEN_KEEPALIVE int sg_develop(int half) {
   int r = R->unpack();
   if (r != LIBRAW_SUCCESS) return r;
   makeOverMap();
   shadowsQuieted = (R->imgdata.idata.filters && R->imgdata.rawdata.raw_image) ? quietShadows() : 0;
+  recMap.clear(); recFull.clear(); recW = recH = 0; recMs = 0; rp = RecPrep();
+  if (recOn) { double t0 = emscripten_get_now(); recPrepare(); recMs += float(emscripten_get_now() - t0); }
+  upOn = rp.ok;
+  upBits.assign(upOn ? (size_t(R->imgdata.sizes.raw_height) * (R->imgdata.sizes.raw_pitch / 2) + 7) / 8 : 0, 0);
   gainMapsApplied = (R->imgdata.idata.filters && R->imgdata.rawdata.raw_image) ? applyGainMaps() : 0;
   auto& P = R->imgdata.params;
   if (half || R->imgdata.sizes.raw_width > 6000) P.half_size = 1;
@@ -503,6 +895,7 @@ EMSCRIPTEN_KEEPALIVE int sg_develop(int half) {
   img = R->dcraw_make_mem_image(&e);
   if (!img || e != LIBRAW_SUCCESS) return e ? e : -1;
   if (img->colors != 3 || img->bits != 16) return -2;
+  recScale();
 
   const auto& O = R->imgdata.other;
   const auto& I = R->imgdata.idata;
@@ -516,8 +909,8 @@ EMSCRIPTEN_KEEPALIVE int sg_develop(int half) {
                 O.aperture, O.focal_len, (long long)O.timestamp, S.flip, S.raw_width, S.raw_height, img->width,
                 img->height, P.half_size, camWb ? "camera" : "daylight", gainMapsApplied, light.c_str());
   meta = b;
-  // 画だけ残して、LibRaw の中の大きな作業用の領域を先に空ける
-  R->recycle();
+  // 画だけ残して、LibRaw の中の大きな作業用の領域を先に空ける（拾い直しを頼まれている時は、生の値がまだ要るので sg_rec_make のあとで）
+  if (!rp.ok) R->recycle();
   return 0;
 }
 
@@ -530,6 +923,24 @@ EMSCRIPTEN_KEEPALIVE int sg_over_h() { return overH; }
 EMSCRIPTEN_KEEPALIVE const uint8_t* sg_tint() { return tintMap.empty() ? nullptr : tintMap.data(); }
 EMSCRIPTEN_KEEPALIVE int sg_tint_w() { return tintW; }
 EMSCRIPTEN_KEEPALIVE int sg_tint_h() { return tintH; }
+// 拾い直しの手順: sg_recover(1) → sg_develop → sg_rec_ready が 1 なら（要れば sg_rec_probe）→ sg_rec_make
+EMSCRIPTEN_KEEPALIVE int sg_rec_ready() { return rp.ok ? 1 : 0; }
+EMSCRIPTEN_KEEPALIVE const float* sg_rec_probe(float gr, float gb) { recProbe(gr, gb); return probeMap.empty() ? nullptr : probeMap.data(); }
+EMSCRIPTEN_KEEPALIVE int sg_rec_probe_n() { return probeN; }
+EMSCRIPTEN_KEEPALIVE void sg_rec_make(float gr, float gb) {
+  double t0 = emscripten_get_now();
+  recMake(gr, gb);
+  rp = RecPrep(); probeMap = {}; probeN = 0; upBits = {};
+  R->recycle();
+  recMs += float(emscripten_get_now() - t0);
+}
+// 拾い直した光の画（頼まれていない時・2×2 の並びでない RAW の時は null）と、3 色とも飛んだ印（どこも飛んでいなければ null）
+EMSCRIPTEN_KEEPALIVE const uint32_t* sg_rec() { return recMap.empty() ? nullptr : recMap.data(); }
+EMSCRIPTEN_KEEPALIVE const uint8_t* sg_rec_full() { return recFull.empty() ? nullptr : recFull.data(); }
+EMSCRIPTEN_KEEPALIVE int sg_rec_w() { return recW; }
+EMSCRIPTEN_KEEPALIVE int sg_rec_h() { return recH; }
+EMSCRIPTEN_KEEPALIVE const float* sg_rec_mat() { return recMat; }
+EMSCRIPTEN_KEEPALIVE float sg_rec_ms() { return recMs; }
 EMSCRIPTEN_KEEPALIVE const char* sg_meta() { return meta.c_str(); }
 EMSCRIPTEN_KEEPALIVE const char* sg_error(int code) { return libraw_strerror(code); }
 

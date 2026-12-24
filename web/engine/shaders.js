@@ -52,6 +52,7 @@ float curveAt(sampler2D t, int row, float x) {
 `;
 
 const fs = (body) => HEAD + COLOR + body;
+export const fragment = fs; // 別の file の式（uts-real-gl.js）でも、同じ頭を使う
 
 // RAW の 16 ビットの値 → 光の量（ACES AP0）の浮動小数点の画
 export const FS_RAW2F = fs(`

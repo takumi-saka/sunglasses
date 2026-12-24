@@ -6,6 +6,7 @@
 import * as C from "./color.js";
 import * as S from "./shaders.js";
 import * as UT from "./utsurun.js";
+import { RealLook, shotInfo, FLASH_WHITE } from "./uts-real-gl.js";
 
 const HSL_KEYS = ["red", "orange", "yellow", "green", "aqua", "blue", "purple", "magenta"];
 const GRADE_ZONES = [["shadows", 25], ["midtones", 20], ["highlights", 25], ["global", 15]];
@@ -172,8 +173,10 @@ export class Engine {
     this.progs = {};
     for (const [k, src] of Object.entries(fs)) this.progs[k] = this._program(S.VS, src, k);
     await this._loadLooks();
-    this.worker = new Worker(new URL("./raw-worker.js", import.meta.url), { type: "module" });
+    this.worker = null; // RAW を開く係
     this.thumbWorker = null; // 一覧の小さな画を作る係（使うときに作る）
+    this.held = false; // 編集画面が使っている間は true
+    this._waiting = [];
     this.jobs = new Map();
     this.jobId = 0;
     this.onWorker = (e) => {
@@ -187,20 +190,46 @@ export class Engine {
       if (e.data.stage === "done") j.resolve(e.data);
       else j.reject(new Error(e.data.error));
     };
-    this.worker.onmessage = this.onWorker;
+    this._spawn("worker");
   }
 
-  // 一覧の小さな画: RAW を半分の大きさで読み、長い辺 size に縮めた光の量の画を返す（編集と同じ流れで核をかけるため）
-  decodeThumb(buf, size = 384) {
-    if (!this.thumbWorker) {
-      this.thumbWorker = new Worker(new URL("./raw-worker.js", import.meta.url), { type: "module" });
-      this.thumbWorker.onmessage = this.onWorker;
-    }
-    const id = ++this.jobId;
+  // RAW を読む係を作る。係が丸ごと落ちた時は、待っている仕事を「読めませんでした」で返し、次に使う時に作り直す（待ちが終わらないのを防ぐ。2026-12-23）
+  _spawn(slot) {
+    const w = new Worker(new URL("./raw-worker.js", import.meta.url), { type: "module" });
+    w.onmessage = this.onWorker;
+    w.onerror = (e) => {
+      console.warn("raw worker", e.message);
+      w.terminate();
+      if (this[slot] === w) this[slot] = null;
+      for (const [id, j] of [...this.jobs]) if (j.w === w) (this.jobs.delete(id), j.reject(new Error("RAW を読む部品が止まりました")));
+    };
+    return (this[slot] = w);
+  }
+
+  // ---------- だれが使っているか（2026-12-23）----------
+  // 編集画面と、撮った後の JPEG 作りは、同じエンジンを使う。編集画面が開いている間、JPEG 作りは待つ（待たないと、写真の中身が入れ替わる）
+  hold(on) {
+    this.held = on;
+    if (!on) for (const f of this._waiting.splice(0)) f();
+  }
+  whenFree() {
+    return this.held ? new Promise((r) => this._waiting.push(r)) : Promise.resolve();
+  }
+
+  // 一覧の小さな画: RAW を半分の大きさで読み、長い辺 size に縮めた光の量の画を返す（編集と同じ流れで核をかけるため）。
+  // look = かける写り（{ core }）。写ルンですの「逆算の写り」の時だけ、明るい所の拾い直しも頼む（分からない時は頼まない）
+  decodeThumb(buf, size = 384, look = null) {
+    const real = look && look.core === UT.UTSURUN_CORE && UT.filmLook() === "real", info = real ? shotInfo(buf) : null;
+    const w = this.thumbWorker || this._spawn("thumbWorker"), id = ++this.jobId;
     return new Promise((resolve, reject) => {
-      this.jobs.set(id, { resolve, reject });
-      this.thumbWorker.postMessage({ id, cmd: "thumb", buf, size }, [buf]);
-    });
+      this.jobs.set(id, { resolve, reject, w });
+      this.thumbWorker.postMessage({ id, cmd: "thumb", buf, size, recover: real ? this._recoverFor(info) : null }, [buf]);
+    }).then((t) => (info ? { ...t, info } : t));
+  }
+
+  // 明るい所の拾い直しの頼み方。フラッシュをたいた写真は、フラッシュの色合わせも一緒に決める
+  _recoverFor(info) {
+    return info && info.flash ? { fw: FLASH_WHITE, ev: info.ev, ap0ToSrgb: this.ap0ToSrgb } : {};
   }
 
   // ---------- 核（色の対応表）と、決まった曲線 ----------
@@ -313,16 +342,20 @@ export class Engine {
   }
 
   // ---------- 写真を開く ----------
-  decodeRaw(buf, { onThumb } = {}) {
-    const id = ++this.jobId;
+  decodeRaw(buf, { onThumb, recover = null } = {}) {
+    const w = this.worker || this._spawn("worker"), id = ++this.jobId;
     return new Promise((resolve, reject) => {
-      this.jobs.set(id, { resolve, reject, onThumb });
-      this.worker.postMessage({ id, cmd: "decode", buf, wantThumb: !!onThumb }, [buf]);
+      this.jobs.set(id, { resolve, reject, onThumb, w });
+      w.postMessage({ id, cmd: "decode", buf, wantThumb: !!onThumb, ...(recover ? { recover } : {}) }, [buf]);
     });
   }
 
-  async openRaw(buf, { onThumb } = {}) {
-    const d = await this.decodeRaw(buf, { onThumb });
+  // still = まだこの写真でよいか（読む間に、別の写真へ移っていたら false）。false なら、いまの写真を替えずに null を返す
+  async openRaw(buf, { onThumb, core = UT.UTSURUN_CORE, still = null } = {}) {
+    // 逆算の写り（UT.filmLook() が "real"）の時だけ: 撮影の記録を読み、明るい所の拾い直しも受け取る。core = かける写り（写ルンですでなければ要らない）
+    const real = UT.filmLook() === "real" && core === UT.UTSURUN_CORE, info = real ? shotInfo(buf) : null;
+    const d = await this.decodeRaw(buf, { onThumb, recover: real ? this._recoverFor(info) : null });
+    if (still && !still()) return null;
     const gl = this.gl, t = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, t);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 2);
@@ -349,18 +382,39 @@ export class Engine {
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, d.tw, d.th, 0, gl.RG, gl.UNSIGNED_BYTE, d.tint);
       for (const [p, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, p, v);
     }
-    this._setImage({ kind: "raw", w: d.w, h: d.h, meta: d.meta, small: d.small, key: d.key });
+    this._dropRec();
+    if (d.rec) this.rec = this._recTex(d.rec);
+    this._setImage({ kind: "raw", w: d.w, h: d.h, meta: d.meta, small: d.small, key: d.key, ...(real ? { real, info } : {}) });
     return this.image;
   }
 
   // JPEG（ほかのアプリから渡されたもの）。素直な現像の逆で光の量に戻してから、RAW と同じ流れに通す
   async openBitmap(bitmap, meta = {}) {
+    this._dropRec();
     const gl = this.gl, t = this._uploadBitmap(bitmap);
     this._makeSource(bitmap.width, bitmap.height, "jpeg2f", { uJpeg: t, uToLinear: this.jpegToLinearTex, uSrgbToAp0: this.srgbToAp0 });
     gl.deleteTexture(t);
     const { small, key } = this._smallFromBitmap(bitmap);
     this._setImage({ kind: "jpeg", w: bitmap.width, h: bitmap.height, meta, small, key });
     return this.image;
+  }
+
+  // 明るい所を拾い直した光の画（wasm/raw.cpp の recMap・recFull）を GPU に載せる。map = カメラの 3 色、full = 3 色とも飛んだ印（無ければ null）
+  _recTex(r) {
+    const gl = this.gl, mk = (inner, fmt, type, data, align) => {
+      const t = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, align);
+      gl.texImage2D(gl.TEXTURE_2D, 0, inner, r.w, r.h, 0, fmt, type, data);
+      for (const [p, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, p, v);
+      return t;
+    };
+    return { map: r.map instanceof Float32Array ? mk(gl.RGB16F, gl.RGB, gl.FLOAT, r.map, 4) : mk(gl.RGB9_E5, gl.RGB, gl.UNSIGNED_INT_5_9_9_9_REV, r.map, 4), full: r.full ? mk(gl.R8, gl.RED, gl.UNSIGNED_BYTE, r.full, 1) : null, w: r.w, h: r.h, white: r.white, toAces: r.white ? r.toAces.map((v, i) => v / [r.white.gr, 1, r.white.gb][i % 3]) : r.toAces };
+  }
+
+  _dropRec() {
+    if (this.rec) for (const t of [this.rec.map, this.rec.full]) if (t) this.gl.deleteTexture(t);
+    this.rec = null;
   }
 
   _uploadBitmap(bitmap) {
@@ -418,6 +472,7 @@ export class Engine {
     this.image = im;
     this.evCache = {};
     this.utsCache = null;
+    this._dropReal();
     this.noiseCache = null;
     if (this.depth) this.gl.deleteTexture(this.depth.tex);
     this.depth = null;
@@ -507,7 +562,9 @@ export class Engine {
     const m = zoomed ? Math.min(512, Math.ceil(0.0675 * Math.max(l.VW, l.VH))) : 0;
     const bx0 = Math.max(0, l.x0 - m), by0 = Math.max(0, l.y0 - m);
     const bw = Math.min(l.VW, l.x0 + l.rw + m) - bx0, bh = Math.min(l.VH, l.y0 + l.rh + m) - by0;
+    this._live = true; // 画面に描いている（書き出しではない）
     const r = this._renderRegion(l.VW, l.VH, bx0, by0, bw, bh, { compare: this.compare });
+    this._live = false;
     r.reg = { VW: l.VW, VH: l.VH, x0: bx0, y0: by0, bw, bh };
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
@@ -671,7 +728,111 @@ export class Engine {
   // 明るさと色のつまみは通さない（露出だけ、プリントの焼きの明るさとして効く）。白黒は仕上げ（_final）でかかる
   _renderUtsurun(VW, VH, x0, y0, bw, bh) {
     const toCrop = [bw / VW, 0, x0 / VW, 0, bh / VH, y0 / VH, 0, 0, 1];
+    if (this._isReal()) {
+      try {
+        const f = this._realFrame(this._live);
+        return this.real.render({ ...this.src, rec: this.rec }, mul33(this._cropToSrc(), toCrop), f, VW, VH, x0, y0, bw, bh);
+      } catch (e) {
+        if (!this._live) throw e; // 書き出しは、書き出す側が知らせる
+        this._failReal(e);
+      }
+    }
     return this._utsDraw(this.src.tex, mul33(this._cropToSrc(), toCrop), this._utsFrame(VW / VH), VW, VH, x0, y0, bw, bh);
+  }
+
+  // 逆算の写りで描くか（写ルンですを選んでいて、写りの設定が "real" の時だけ）
+  _isReal() {
+    return UT.filmLook() === "real" && !!this.params && this.params.core === UT.UTSURUN_CORE && !!this._real();
+  }
+
+  // フラッシュをたいた写真か。印（params.flash）が消えていても、写真の説明欄に撮った時の記録があれば、フラッシュとして仕上げる
+  _realFlash() {
+    const f = this.image && this.image.info;
+    return !!(this.params.flash || (f && f.flash));
+  }
+
+  // 切り抜きを囲む四角（写真の中の 0〜1。[左, 上, 幅, 高さ]）
+  _cropRect() {
+    const m = this._cropToSrc(), at = (i) => [m[i + 2], m[i] + m[i + 2], m[i + 1] + m[i + 2], m[i] + m[i + 1] + m[i + 2]].map((v) => C.clamp(v, 0, 1)), x = at(0), y = at(3), a = Math.min(...x), b = Math.min(...y);
+    return [a, b, Math.max(...x) - a, Math.max(...y) - b];
+  }
+
+  // 距離の地図のうち、写真の全体から作った物（逆算の写り用に、切り抜きの中だけから作った物は、ほかの写りでは使わない）
+  _fullDepth() {
+    return this.depth && !this.depth.rect ? this.depth : null;
+  }
+
+  // 逆算の写りは、RAW を開く時に明るい所の拾い直しが要る。ほかの写りで開いた写真なら true（開き直してもらう）
+  needsReopen() {
+    return this._isReal() && !!this.image && this.image.kind === "raw" && !this.image.real;
+  }
+
+  // 切り抜きを動かしている途中（決めた量を使い回している間）
+  get moving() {
+    return !!this._realTimer;
+  }
+
+  // 逆算の写り（下書き）: コマごとに決める量。切り抜き・距離の地図が同じなら重いほうは作り直さず、露出のつまみの分だけやり直す。
+  // live = 画面に描く時。切り抜きを動かしている間は、前に決めた量のまま場所だけ合わせて描き、0.25 秒止まったら決め直す
+  _realFrame(live = false) {
+    const P = this.params, fl = this._realFlash(), k0 = JSON.stringify([P.crop, fl]), ex = P.exposure || 0, px = this._cropPx(), src = { ...this.src, rec: this.rec }, m = this._cropToSrc(), real = this._real();
+    let c = this.realCache;
+    if (live && c && c.f && c.k0 !== k0 && c.flash === fl && !this._realDue) {
+      if (c.held !== k0 || !this._realTimer) {
+        c.held = k0;
+        clearTimeout(this._realTimer);
+        this._realTimer = setTimeout(() => {
+          this._realTimer = 0;
+          this._realDue = true;
+          this.requestRender();
+        }, 250);
+      }
+      return c.f;
+    }
+    this._realDue = false;
+    if (c && c.k0 === k0 && c.ex === ex && c.f) return c.f;
+    if (c && c.k0 !== k0) (this._dropReal(), (c = null));
+    if (!c) c = this.realCache = { k0, flash: fl, b: real.base(src, this.image, m, px.w / px.h, { flash: fl, depth: this.depth }), f: null, ex, held: k0 };
+    real.free(c.f);
+    c.ex = ex;
+    return (c.f = real.expose(c.b, src, m, ex));
+  }
+
+  // 逆算の写りの部品。この端末で組み立てられない時は、前の写りに戻して、理由を知らせる（何も言わずに画面が止まるのを防ぐ）。null = 使えない
+  _real() {
+    if (this.real) return this.real;
+    if (!this.realError) {
+      try {
+        return (this.real = new RealLook(this));
+      } catch (e) {
+        console.warn("real look", e);
+        this.realError = e.message || String(e);
+      }
+    }
+    UT.setFilmLook("old");
+    if (this.onRealError) this.onRealError(this.realError);
+    return null;
+  }
+
+  // 画面に描く途中で止まった時: 前の写りに戻して、理由を知らせる（このあと、同じコマを前の写りで描く）
+  _failReal(e) {
+    console.warn("real look", e);
+    try {
+      this._dropReal();
+    } catch (x) {
+      console.warn("real look", x);
+    }
+    this.realCache = null;
+    this.real = null;
+    this.realError = (e && e.message) || String(e);
+    this._real();
+  }
+
+  _dropReal() {
+    if (this.realCache) (this.real.free(this.realCache.f), this.real.freeBase(this.realCache.b));
+    this.realCache = null;
+    clearTimeout(this._realTimer);
+    this._realTimer = 0;
   }
 
   // src: 元の画（AP0）。xf: 描く範囲の中の位置 → 元の画の位置。f: コマごとに決める量（_utsFrame の形）
@@ -859,7 +1020,14 @@ export class Engine {
 
   // ---------- レンズのぼけ（2026-12-04）----------
   // 距離を読む AI に渡す画: 切り抜く前の全体を、素直な現像で小さく描く（縦横は 14 の倍数。AI の決まり）
-  depthInput(long = 518) {
+  // 本物寄せは距離を粗くしか使わないので、小さい絵で足りる（保存が速くなる）
+  depthInput(long = this._isReal() ? 392 : 518) {
+    this._depthRect = null;
+    if (this._isReal()) {
+      // 逆算の写り: 切り抜きの中だけを、見本と同じ明るさで渡す（写真の全体を渡すと、距離の割り振りが変わり、フラッシュの光の落ち方が最大 .5 段ずれる）
+      const rect = (this._depthRect = this._cropRect());
+      return this._real().depthInput({ ...this.src, rec: this.rec }, this.image, { flash: this._realFlash(), rect, long });
+    }
     const gl = this.gl, keep = this.params, a = this.src.w / this.src.h;
     const q = (v) => Math.max(14, Math.round(v / 14) * 14);
     const VW = a >= 1 ? q(long) : q(long * a), VH = a >= 1 ? q(long / a) : q(long);
@@ -879,7 +1047,11 @@ export class Engine {
   }
 
   hasDepth() {
-    return !!this.depth;
+    if (!this._isReal()) return !!this._fullDepth();
+    const q = this.depth && this.depth.rect;
+    if (!q) return false;
+    const r = this._cropRect(), m = 0.02;
+    return r[0] > q[0] - m && r[1] > q[1] - m && r[0] + r[2] < q[0] + q[2] + m && r[1] + r[3] < q[1] + q[3] + m;
   }
 
   // 距離の地図を受け取る（data は近いほど大きい値。1 行目が上）。下から 2%〜上から 2% を 0〜1 にそろえて持つ
@@ -894,8 +1066,9 @@ export class Engine {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, w, h, 0, gl.RED, gl.FLOAT, d);
     for (const [p, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE],
       [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, p, v);
-    this.depth = { tex, w, h, data: d };
+    this.depth = { tex, w, h, data: d, raw: Float32Array.from(data, (v) => Math.max(v, 0.05)), rect: this._depthRect || null };
     this.bokehCache = null;
+    this._dropReal();
     this.requestRender();
   }
 
@@ -911,7 +1084,7 @@ export class Engine {
 
   // ぼかした画（元の画の全体。長い辺 1536）。つまみかピントの位置が変わった時だけ作り直す
   _bokeh() {
-    const P = this.params, dp = this.depth, im = this.image;
+    const P = this.params, dp = this._fullDepth(), im = this.image;
     if (!(P.bokeh > 0) || !dp || !im) return null;
     const f = P.focus || { x: 0.5, y: 0.5 }, key = [P.bokeh, f.x, f.y].join("|");
     if (this.bokehCache && this.bokehCache.key === key) return this.bokehCache;
@@ -994,6 +1167,24 @@ export class Engine {
       [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, p, v);
     const src = { tex: up };
     const { small, key } = t;
+    if (uts && UT.filmLook() === "real" && this._real()) {
+      // 逆算の写り: 小さな画の全体を 1 コマと見て、同じ流れで描く（粒は入れない。t.depth = 前に読んだ距離の控え。無い時は、フラッシュの光の落ち方と空の見分けは入らない）
+      const rec = t.rec ? this._recTex(t.rec) : null, s = { tex: up, w, h, mip: false, rec }, im = { kind: t.kind || "raw", meta: t.meta, small, ...(t.info ? { info: t.info } : {}) };
+      const b = this.real.base(s, im, I3, w / h, { flash: !!((params && params.flash) || (t.info && t.info.flash)), depth: t.depth || null }), f = this.real.expose(b, s, I3, params ? params.exposure || 0 : 0);
+      const r = this.real.render(s, I3, f, w, h, 0, 0, w, h, { grain: false });
+      this.real.free(f);
+      this.real.freeBase(b);
+      const out = this._rt(w, h, true);
+      this._pass("final", out, { uRgb: r.rgb, uGlow: r.rgb, uBloomOn: 0, uBloom: 0, uWarm: 0, uXf: I3, uBw: params && params.bw ? 1 : 0, uClip: 0, ...this._thumbFx(fx, w, h) });
+      const px = new Uint8ClampedArray(w * h * 4);
+      gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      this._release([r.rgb, out]);
+      for (const x of [up, rec && rec.map, rec && rec.full]) if (x) gl.deleteTexture(x);
+      canvas.width = w;
+      canvas.height = h;
+      canvas.getContext("2d").putImageData(new ImageData(px, w, h), 0, 0);
+      return;
+    }
     if (uts) {
       // 写ルンです: 小さな画の全体を 1 コマと見て、同じ流れで描く（粒は入れない）
       const flash = !!(params && params.flash);
