@@ -738,8 +738,8 @@ export class Editor {
     const tail = [
       h("div", { class: "ed-ln" }),
       line(L("Camera", "現像"), this.words([["Sunglasses", !st.film, () => st.film && setFilm(false)], ["写ルンです", st.film, () => !st.film && setFilm(true)]])),
-      // 写ルンですの写り（2026-12-16）: 前の写り（12-04〜12-13 の版）と、新しい写りを選べる。フラッシュなしにも効く。どの写真にも同じ選びが効く（写真ごとではない）
-      ...(st.film ? [line(L("Film look", "写り"), this.words([["前の写り", filmLook() === "old", () => setLook("old")], ["新しい写り", filmLook() === "new", () => setLook("new")], ["本物寄せ", filmLook() === "real", () => setLook("real")]]))] : []),
+      // 写ルンですの写り（2026-12-16）: 前の写り（12-04〜12-13 の版）と、本物寄せを選べる（「新しい写り」は 2026-12-24 に選択肢から外した。式は残してある）。フラッシュなしにも効く。どの写真にも同じ選びが効く（写真ごとではない）
+      ...(st.film ? [line(L("Film look", "写り"), this.words([["前の写り", filmLook() === "old", () => setLook("old")], ["本物寄せ", filmLook() === "real", () => setLook("real")]]))] : []),
       line(L("Edits", "設定"), this.words([
         [L("Copy", "コピー"), false, () => {
           const { crop, focus, flash, ...rest } = clone(this.params); // ピントの位置と、撮った時の印（フラッシュ）は写真ごとなので、切り抜きと同じく持ち出さない

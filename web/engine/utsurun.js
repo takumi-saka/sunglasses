@@ -124,7 +124,7 @@ let OLD_LOOK = false, REAL_LOOK = false;
 try {
   const v = JSON.parse(localStorage.getItem("sg:filmLook"));
   REAL_LOOK = v === "real";
-  OLD_LOOK = v !== "new" && !REAL_LOOK;
+  OLD_LOOK = !REAL_LOOK; // 「新しい写り」は 2026-12-24 に選択肢から外した。前に選んであった端末は「前の写り」で開く（式は残してあり、確かめの道具は setFilmLook("new") で使える）
 } catch {}
 export const filmLook = () => (REAL_LOOK ? "real" : OLD_LOOK ? "old" : "new");
 export function setFilmLook(v) {
