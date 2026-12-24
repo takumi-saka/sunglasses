@@ -33,7 +33,8 @@ export const isSunMix = (core) => !!(core && core.sunInto);
 export const SUN_CORES = ["aftersun3", "deepblue", "aqua"];
 // 2026-11-19 単独のルック（Warm）。明暗も露出も自分で持つので、Cinema と一緒には使わない
 // （選ぶと Cinema はオフ。Cinema をオンにすると外れる）。一覧では Aftersun の並びの後ろに出す。Sun Level は 0 で素の画、100 で核そのまま
-export const SOLO_CORES = ["warm"];
+// 2026-12-25 C200（Fujicolor C200 の写り）を足した
+export const SOLO_CORES = ["warm", "c200"];
 export const NONE_CORE = "none";
 export const sunIntoOf = (core, sun) => {
   const m = core && core.sunInto;

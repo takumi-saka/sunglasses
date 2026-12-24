@@ -1030,6 +1030,115 @@
    "clarity": 0.0,
    "vignette": 0.0,
    "sunGain": 1.0
+  },
+  {
+   "id": "c200",
+   "name": "C200",
+   "desc": "Fujicolor C200 の写り（2026-12-25）。日本で撮られた本物の C200 の写真 61 枚から外れ値を外した 35 枚・13 人ぶんを測り、その数と見た目に合わせた形: 黒は締める、白はほぼ白まで出す、色の濃さは控えめ、影と灰色を少し緑と黄へ、青空は薄く明るい水色へ、緑は青みのある緑へ。土台は spektrafilm の C200 × Fuji Crystal Archive（CC BY-SA 4.0）。Cinema と一緒には使わない単独のルック（engine.js の SOLO_CORES）。Sun Level は 0 で素の画、100 でこの核そのまま。作った道具と数は _work/フィルムの写り_20261224/（c200_fit.py・c200_bake.py・C200_最終.json）",
+   "file": "c200.bin",
+   "size": 65,
+   "lo": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "hi": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "lift": 0.0,
+   "meter": {
+    "target": 56,
+    "whiteRank": 95,
+    "whiteRange": [
+     90,
+     94
+    ],
+    "liftLimit": 10,
+    "tapLiftLimit": 10,
+    "dropLimit": 16,
+    "night": {
+     "dark": [
+      -4,
+      1.6
+     ],
+     "target": 14,
+     "noLift": [
+      -3,
+      -1.5
+     ],
+     "lights": [
+      4,
+      6
+     ],
+     "floor": 8,
+     "isoMax": 12800
+    }
+   },
+   "sunDefault": 100,
+   "halation": 0.3,
+   "halationEdge": true,
+   "bloom": 0.2,
+   "bloomWarm": 0.0,
+   "soften": 0.8,
+   "grain": 6.0,
+   "knobRef": {
+    "grain": 23.5,
+    "soften": 2.5
+   },
+   "grainSize": 4.0,
+   "colorNoise": 60,
+   "grainCurve": [
+    [
+     0,
+     0.1
+    ],
+    [
+     0.03,
+     0.2
+    ],
+    [
+     0.1,
+     0.75
+    ],
+    [
+     0.2,
+     0.9
+    ],
+    [
+     0.4,
+     1.0
+    ],
+    [
+     0.5,
+     1.0
+    ],
+    [
+     0.6,
+     1.1
+    ],
+    [
+     0.7,
+     0.8
+    ],
+    [
+     0.8,
+     0.3
+    ],
+    [
+     0.9,
+     0.2
+    ],
+    [
+     1.0,
+     0.12
+    ]
+   ],
+   "texture": 0.0,
+   "clarity": 0.0,
+   "vignette": 0.0,
+   "sunGain": 1.0
   }
  ],
  "ap0ToAp1": [

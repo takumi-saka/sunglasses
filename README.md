@@ -16,3 +16,5 @@
 | `.github/workflows/` | ページを出す仕組みと、APK を作る仕組み |
 
 RAW の読み込みには [LibRaw](https://www.libraw.org/)（LGPL 2.1 / CDDL 1.0）を使う。
+
+ルック「C200」の対応表（`web/looks/c200.bin`）は、[spektrafilm](https://github.com/andreavolpato/spektrafilm)（Andrea Volpato）の対応表（Fujifilm C200 × Crystal Archive、CC BY-SA 4.0）を土台に、色と明暗を調整して作った。この対応表も同じ CC BY-SA 4.0 で扱う。

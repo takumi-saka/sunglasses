@@ -17,7 +17,7 @@ import * as UT from "../engine/utsurun.js";
 import { readDepth } from "../engine/depth.js";
 
 // 撮る画面の地の色（枠の外）。ルックの持ち味に合わせた、暗くて落ち着いた色。白い字が読める暗さにそろえてある
-const THEME = { cinema: "#22201a", aftersun3: "#321d18", deepblue: "#14213a", aqua: "#0f2b2c", warm: "#30260f", film: "#15291c", none: "#161616" };
+const THEME = { cinema: "#22201a", aftersun3: "#321d18", deepblue: "#14213a", aqua: "#0f2b2c", warm: "#30260f", c200: "#1b2a22", film: "#15291c", none: "#161616" };
 import { keepDepth } from "./depth-memo.js";
 import * as bridge from "./bridge.js";
 import { pref, setEdit } from "./store.js";
@@ -42,7 +42,7 @@ const ZOOM_STEPS = [1, 2, 3], ZOOM_LIMIT = 4;
 // 並びは、Cinema → 新しい Aftersun の 3 つ → 前からのルック（一覧に出る順）
 // 2026-11-13 ルックの選び方を「Cinema のオン・オフ」と「足す Aftersun（なし／Aftersun／Blue／Aqua）」に分けた（本人の案）。
 // 前からのルック（Aftersun（前の版）・Aftersun+・Nostalgia）は一覧から外した。輪の Sun Level は、足した Aftersun の強さ
-const FAMILY_NAMES = { cinema: "Cinema", aftersun2: "Aftersun（前の版）", aftersun3: "Aftersun", deepblue: "Aftersun Blue", aqua: "Aftersun Aqua", warm: "Warm", aftersun: "Aftersun+", mine: "Nostalgia" }; // looks.json を読む前に使う控え
+const FAMILY_NAMES = { cinema: "Cinema", aftersun2: "Aftersun（前の版）", aftersun3: "Aftersun", deepblue: "Aftersun Blue", aqua: "Aftersun Aqua", warm: "Warm", c200: "C200", aftersun: "Aftersun+", mine: "Nostalgia" }; // looks.json を読む前に使う控え
 
 // シャッター速度と ISO の 1/3 段の目盛り（端末が出せる範囲だけを使う）。手応えは 1 段ごと
 const S_STOPS = [1 / 8000, 1 / 6400, 1 / 5000, 1 / 4000, 1 / 3200, 1 / 2500, 1 / 2000, 1 / 1600, 1 / 1250, 1 / 1000, 1 / 800, 1 / 640, 1 / 500, 1 / 400, 1 / 320, 1 / 250, 1 / 200, 1 / 160,
