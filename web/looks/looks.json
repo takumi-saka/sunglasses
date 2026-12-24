@@ -140,6 +140,29 @@
     1.0
    ],
    "lift": 0.0,
+   "meter": {
+    "target": 47.246,
+    "whiteRank": 92,
+    "whiteRange": [
+     0,
+     72.5
+    ],
+    "dropLimit": 100,
+    "dropFloorRatio": 0.85,
+    "night": {
+     "dark": [
+      -4,
+      1.6
+     ],
+     "target": 10,
+     "lights": [
+      4,
+      6
+     ],
+     "floor": 100,
+     "isoMax": 12800
+    }
+   },
    "halation": 0.84,
    "halationEdge": true,
    "bloom": 0.2,
@@ -210,15 +233,7 @@
    "texture": 0.0,
    "clarity": 0.0,
    "vignette": 0.0,
-   "sunGain": 1.0,
-   "night": {
-    "dark": [
-     -4,
-     1.6
-    ],
-    "target": 10,
-    "isoMax": 12800
-   }
+   "sunGain": 1.0
   },
   {
    "id": "deepblue",
@@ -237,6 +252,29 @@
     1.0
    ],
    "lift": 5.0,
+   "meter": {
+    "target": 52.246,
+    "whiteRank": 92,
+    "whiteRange": [
+     0,
+     87.6
+    ],
+    "dropLimit": 100,
+    "dropFloorRatio": 0.85,
+    "night": {
+     "dark": [
+      -4,
+      1.6
+     ],
+     "target": 10,
+     "lights": [
+      4,
+      6
+     ],
+     "floor": 100,
+     "isoMax": 12800
+    }
+   },
    "halation": 0.84,
    "halationEdge": true,
    "bloom": 0.2,
@@ -307,15 +345,7 @@
    "texture": 0.0,
    "clarity": 0.0,
    "vignette": 0.0,
-   "sunGain": 1.0,
-   "night": {
-    "dark": [
-     -4,
-     1.6
-    ],
-    "target": 10,
-    "isoMax": 12800
-   }
+   "sunGain": 1.0
   },
   {
    "id": "aqua",
@@ -334,6 +364,29 @@
     1.0
    ],
    "lift": 14.0,
+   "meter": {
+    "target": 61.246,
+    "whiteRank": 92,
+    "whiteRange": [
+     0,
+     86.1
+    ],
+    "dropLimit": 100,
+    "dropFloorRatio": 0.85,
+    "night": {
+     "dark": [
+      -4,
+      1.6
+     ],
+     "target": 10,
+     "lights": [
+      4,
+      6
+     ],
+     "floor": 100,
+     "isoMax": 12800
+    }
+   },
    "halation": 0.9,
    "halationEdge": true,
    "bloom": 0.2,
@@ -400,15 +453,7 @@
    "texture": 0.0,
    "clarity": 0.0,
    "vignette": 0.0,
-   "sunGain": 1.0,
-   "night": {
-    "dark": [
-     -4,
-     1.6
-    ],
-    "target": 10,
-    "isoMax": 12800
-   }
+   "sunGain": 1.0
   },
   {
    "id": "aftersun2",

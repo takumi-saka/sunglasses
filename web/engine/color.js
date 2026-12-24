@@ -242,6 +242,9 @@ export function sceneOf(meta, key) {
 //     dark: 場面が dark[1] より暗いと、目指す真ん中の明るさを下げていく（dark[0] で night.target）
 //     noLift: 場面が noLift[1] より暗いと、白が足りない時の上げ幅を減らす（noLift[0] で 0）
 //     lights: 場面が lights[1] より暗いと、白が高すぎる時の底を下げていく（lights[0] で night.floor。暗い中の灯り・店・看板を白く飛ばさない）
+//   ・2026-12-25 Aftersun 系（Aftersun・Blue・Aqua）にも meter を持たせた。逆光で白が広く対応表の上限に張り付き、にじみで画が白くかすむのを防ぐ。
+//     真ん中の明るさは今までどおり（target ＝ targetL + lift）。明るい所（下から whiteRank 92% の明るさ）が whiteRange[1]（対応表の白の上限の少し下）を
+//     超える写真だけ、超えなくなるまで下げる。底は target × dropFloorRatio。白が足りない時に上げる決まりは使わない（whiteRange[0] = 0）
 //     isoMax: 撮ったままの明るさから持ち上げるのは、ISO が isoMax 相当になる所まで（高い ISO の暗い写真を何段も持ち上げて、ざらつきと紫かぶりを出さない）
 export function coreEv(small, key, core, env, weights = null, scene = null) {
   const ev = meterEv(small, key, core, env, weights, scene), N = scene && nightOf(core);
@@ -278,6 +281,8 @@ function meterEv(small, key, core, env, weights, scene) {
       drop += (s.limit - drop) * clamp((s.from - p) / (s.from - s.to), 0, 1);
     }
     let floor = target - drop;
+    // 2026-12-25 dropFloorRatio（Aftersun 系）: 白のために下げる底を「目指す明るさ × この割合」より下げない（夜に目指す明るさが下がった時も、同じ割合で止まる）
+    if (m.dropFloorRatio != null) floor = Math.max(floor, target * m.dropFloorRatio);
     if (N) floor += (Math.min(N.floor, floor) - floor) * ramp(N.lights);
     return Math.max(searchEv(top, hi), searchEv(mid, Math.max(floor, 1)));
   }
