@@ -7,6 +7,7 @@ import * as C from "./color.js";
 import * as S from "./shaders.js";
 import * as UT from "./utsurun.js";
 import { RealLook, shotInfo, FLASH_WHITE } from "./uts-real-gl.js";
+import { PaleLook, paleK1 } from "./uts-pale.js";
 
 const HSL_KEYS = ["red", "orange", "yellow", "green", "aqua", "blue", "purple", "magenta"];
 const GRADE_ZONES = [["shadows", 25], ["midtones", 20], ["highlights", 25], ["global", 15]];
@@ -220,7 +221,7 @@ export class Engine {
   // 一覧の小さな画: RAW を半分の大きさで読み、長い辺 size に縮めた光の量の画を返す（編集と同じ流れで核をかけるため）。
   // look = かける写り（{ core }）。写ルンですの「逆算の写り」の時だけ、明るい所の拾い直しも頼む（分からない時は頼まない）
   decodeThumb(buf, size = 384, look = null) {
-    const real = look && look.core === UT.UTSURUN_CORE && UT.filmLook() === "real", info = real ? shotInfo(buf) : null;
+    const real = look && look.core === UT.UTSURUN_CORE && UT.usesReal(), info = real ? shotInfo(buf) : null;
     const w = this.thumbWorker || this._spawn("thumbWorker"), id = ++this.jobId;
     return new Promise((resolve, reject) => {
       this.jobs.set(id, { resolve, reject, w });
@@ -354,7 +355,7 @@ export class Engine {
   // still = まだこの写真でよいか（読む間に、別の写真へ移っていたら false）。false なら、いまの写真を替えずに null を返す
   async openRaw(buf, { onThumb, core = UT.UTSURUN_CORE, still = null } = {}) {
     // 逆算の写り（UT.filmLook() が "real"）の時だけ: 撮影の記録を読み、明るい所の拾い直しも受け取る。core = かける写り（写ルンですでなければ要らない）
-    const real = UT.filmLook() === "real" && core === UT.UTSURUN_CORE, info = real ? shotInfo(buf) : null;
+    const real = UT.usesReal() && core === UT.UTSURUN_CORE, info = real ? shotInfo(buf) : null;
     const d = await this.decodeRaw(buf, { onThumb, recover: real ? this._recoverFor(info) : null });
     if (still && !still()) return null;
     const gl = this.gl, t = gl.createTexture();
@@ -714,8 +715,8 @@ export class Engine {
 
   // ---------- 写ルンです（2026-11-15。式は utsurun.js）----------
   // コマごとに 1 回だけ決める量（光の量の倍率・白の直し・写真屋の機械の合わせ）。切り抜きと露出のつまみが同じなら作り直さない
-  _utsFrame(aspect) {
-    const P = this.params, im = this.image, flash = !!P.flash, key = JSON.stringify([P.crop, P.exposure, aspect.toFixed(4), flash, UT.filmLook()]);
+  _utsFrame(aspect, flash = !!this.params.flash) {
+    const P = this.params, im = this.image, key = JSON.stringify([P.crop, P.exposure, aspect.toFixed(4), flash, UT.filmLook()]);
     if (this.utsCache && this.utsCache.key === key) return this.utsCache;
     // フラッシュの写真は、フラッシュの光を白として写す
     const toRgb = UT.toDaylightSrgb(im.meta && im.meta.light, this.ap0ToSrgb, flash ? UT.FLASH_WHITE : undefined), { k, lifted } = UT.exposureOf(im, flash);
@@ -732,6 +733,7 @@ export class Engine {
     if (this._isReal()) {
       try {
         const f = this._realFrame(this._live);
+        if (UT.filmLook() === "pale") return this._paleDraw(f, mul33(this._cropToSrc(), toCrop), VW, VH, x0, y0, bw, bh);
         return this.real.render({ ...this.src, rec: this.rec }, mul33(this._cropToSrc(), toCrop), f, VW, VH, x0, y0, bw, bh);
       } catch (e) {
         if (!this._live) throw e; // 書き出しは、書き出す側が知らせる
@@ -741,9 +743,9 @@ export class Engine {
     return this._utsDraw(this.src.tex, mul33(this._cropToSrc(), toCrop), this._utsFrame(VW / VH), VW, VH, x0, y0, bw, bh);
   }
 
-  // 逆算の写りで描くか（写ルンですを選んでいて、写りの設定が "real" の時だけ）
+  // 逆算の写りで描くか（写ルンですを選んでいて、写りの設定が "real" か、それを土台にする "pale" の時だけ）
   _isReal() {
-    return UT.filmLook() === "real" && !!this.params && this.params.core === UT.UTSURUN_CORE && !!this._real();
+    return UT.usesReal() && !!this.params && this.params.core === UT.UTSURUN_CORE && !!this._real();
   }
 
   // フラッシュをたいた写真か。印（params.flash）が消えていても、写真の説明欄に撮った時の記録があれば、フラッシュとして仕上げる
@@ -810,13 +812,15 @@ export class Engine {
         this.realError = e.message || String(e);
       }
     }
+    const which = UT.filmLook() === "pale" ? "pale" : undefined; // 色うすめを選んでいた時は、知らせの名前を色うすめにする
     UT.setFilmLook("old");
-    if (this.onRealError) this.onRealError(this.realError);
+    if (this.onRealError) this.onRealError(this.realError, which);
     return null;
   }
 
   // 画面に描く途中で止まった時: 前の写りに戻して、理由を知らせる（このあと、同じコマを前の写りで描く）
   _failReal(e) {
+    if (e && e.pale) return this._failPale(e);
     console.warn("real look", e);
     try {
       this._dropReal();
@@ -830,10 +834,90 @@ export class Engine {
   }
 
   _dropReal() {
+    this._dropPale();
     if (this.realCache) (this.real.free(this.realCache.f), this.real.freeBase(this.realCache.b));
     this.realCache = null;
     clearTimeout(this._realTimer);
     this._realTimer = 0;
+  }
+
+  // ---------- 写ルンです「色うすめ」（2026-12-25。式は uts-pale.js）----------
+  // 本物寄せの絵に、前の写りを小さく描いた絵との色の差をのせて、明るく抜く。前の写り・本物寄せの描き方は変えない
+  _pale() {
+    if (this.pale) return this.pale;
+    if (this.paleError) throw new Error(this.paleError);
+    return (this.pale = new PaleLook(this));
+  }
+
+  // コマごとに 1 回だけ決める量（色の差の地図・明るくする量・黒の足し引き）。f = 本物寄せのコマごとの量。f が同じ間は作り直さない
+  _paleFrame(pale, src, f) {
+    const c = this.paleCache;
+    if (c && c.f === f) return c;
+    this._dropPale();
+    // 本物寄せと前の写りを、式を合わせた大きさ（f.W×f.H。長い辺 1350 まで）で、粒なしで描く
+    const w = f.W, h = f.H, fl = this._realFlash(), R = this.real.render(src, f.m0, f, w, h, 0, 0, w, h, { grain: false });
+    let O = this._utsDraw(this.src.tex, f.m0, this._utsFrame(w / h, fl), w, h, 0, 0, w, h, { grain: false }).rgb;
+    if (fl) O = pale.post(O); // フラッシュの写真: 色のもとに、フラッシュの色の直しをかける（見本と同じ色にする）
+    const pf = pale.frame(R.rgb, O, fl);
+    this._release([R.rgb, O]);
+    return (this.paleCache = { ...pf, f, m0: f.m0 });
+  }
+
+  _dropPale() {
+    if (this.paleCache) this._release([this.paleCache.D]);
+    this.paleCache = null;
+  }
+
+  // 描けなかった時の印（e.pale）を付けて投げ直す。画面に描く途中なら、_failPale が前の写りに戻す
+  _paleDraw(f, xf, VW, VH, x0, y0, bw, bh) {
+    const src = { ...this.src, rec: this.rec }, mine = (fn) => {
+      try {
+        return fn();
+      } catch (e) {
+        throw Object.assign(e instanceof Error ? e : new Error(String(e)), { pale: true });
+      }
+    };
+    const pale = mine(() => this._pale()), pf = mine(() => this._paleFrame(pale, src, f));
+    const r = this.real.render(src, xf, f, VW, VH, x0, y0, bw, bh);
+    const rgb = mine(() => pale.draw(r.rgb, pf, xf, paleK1(VW, VH)));
+    return { rgb, glow: null, bloom: 0, warm: 0, used: [rgb] };
+  }
+
+  // 色うすめを描けなかった時: 前の写りに戻して、理由を知らせる（本物寄せは、そのまま使える）
+  _failPale(e) {
+    console.warn("pale look", e);
+    try {
+      this._dropPale();
+    } catch (x) {
+      console.warn("pale look", x);
+    }
+    this.pale = null;
+    this.paleError = (e && e.message) || String(e);
+    UT.setFilmLook("old");
+    if (this.onRealError) this.onRealError(this.paleError, "pale");
+  }
+
+  // 一覧の小さな画: R = 本物寄せで描いた小さな画。前の写りも同じ大きさで描いて、色の差と抜けを足す。描けない時は、本物寄せの画のまま返す
+  _paleThumb(R, up, t, params, w, h) {
+    let pale, pf;
+    try {
+      pale = this._pale();
+      const flash = !!((params && params.flash) || (t.info && t.info.flash));
+      const toRgb = UT.toDaylightSrgb(t.meta && t.meta.light, this.ap0ToSrgb, flash ? UT.FLASH_WHITE : undefined);
+      const { k, lifted } = UT.exposureOf({ kind: t.kind || "raw", meta: t.meta, key: t.key, small: t.small }, flash);
+      const clip = UT.clipOf(t.meta && t.meta.light, this.ap0ToSrgb, flash);
+      const st = UT.frameStats(t.small, 160, Math.round(t.small.length / 480), I3, toRgb, k, w / h, params ? params.exposure || 0 : 0, UT.rules(flash, lifted), clip);
+      let O = this._utsDraw(up, I3, { toRgb, k, clip, ...st }, w, h, 0, 0, w, h, { grain: false }).rgb;
+      if (flash) O = pale.post(O);
+      pf = pale.frame(R, O, flash, { thumb: true });
+      this._release([O]);
+    } catch (e) {
+      console.warn("pale look", e);
+      return R;
+    }
+    const out = pale.draw(R, pf, I3, paleK1(w, h));
+    this._release([pf.D]);
+    return out;
   }
 
   // src: 元の画（AP0）。xf: 描く範囲の中の位置 → 元の画の位置。f: コマごとに決める量（_utsFrame の形）
@@ -1168,11 +1252,12 @@ export class Engine {
       [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, p, v);
     const src = { tex: up };
     const { small, key } = t;
-    if (uts && UT.filmLook() === "real" && this._real()) {
+    if (uts && UT.usesReal() && this._real()) {
       // 逆算の写り: 小さな画の全体を 1 コマと見て、同じ流れで描く（粒は入れない。t.depth = 前に読んだ距離の控え。無い時は、フラッシュの光の落ち方と空の見分けは入らない）
       const rec = t.rec ? this._recTex(t.rec) : null, s = { tex: up, w, h, mip: false, rec }, im = { kind: t.kind || "raw", meta: t.meta, small, ...(t.info ? { info: t.info } : {}) };
       const b = this.real.base(s, im, I3, w / h, { flash: !!((params && params.flash) || (t.info && t.info.flash)), depth: t.depth || null }), f = this.real.expose(b, s, I3, params ? params.exposure || 0 : 0);
       const r = this.real.render(s, I3, f, w, h, 0, 0, w, h, { grain: false });
+      if (UT.filmLook() === "pale") r.rgb = this._paleThumb(r.rgb, up, t, params, w, h); // 色うすめ: 色の差と抜けを足す
       this.real.free(f);
       this.real.freeBase(b);
       const out = this._rt(w, h, true);

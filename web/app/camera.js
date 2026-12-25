@@ -203,8 +203,8 @@ export class Camera {
     el.replaceChildren(
       h("div", { class: "cam-phead" }, kind(!this.film, "Sunglasses", () => this.setFilm(false)), kind(this.film, "写ルンです", () => this.setFilm(true)),
         h("button", { class: "cam-done", onClick: () => this.toggleLooks(false) }, "完了")),
-      this.film ? h("div", {}, h("p", { class: "cam-looks-note" }, "写ルンですの写りで撮ります。写りは下から選べます。本物寄せは、本物の写真から割り出した写りです。"),
-        h("div", { class: "cam-phead cam-film-look" }, kind(UT.filmLook() === "old", "前の写り", () => { UT.setFilmLook("old"); this.toggleLooks(true); }), kind(UT.filmLook() === "real", "本物寄せ", () => { UT.setFilmLook("real"); this.toggleLooks(true); })))
+      this.film ? h("div", {}, h("p", { class: "cam-looks-note" }, "写ルンですの写りで撮ります。写りは下から選べます。本物寄せは、本物の写真から割り出した写りです。色うすめは、明るく色が抜けた時の写ルンですの写りです。"),
+        h("div", { class: "cam-phead cam-film-look" }, kind(UT.filmLook() === "old", "前の写り", () => { UT.setFilmLook("old"); this.toggleLooks(true); }), kind(UT.filmLook() === "real", "本物寄せ", () => { UT.setFilmLook("real"); this.toggleLooks(true); }), kind(UT.filmLook() === "pale", "色うすめ", () => { UT.setFilmLook("pale"); this.toggleLooks(true); })))
         : h("div", { class: "cam-look-row" },
           tile("cinema", this.cinema, () => this.setLook(!this.cinema, SOLO_CORES.includes(this.sun) ? null : this.sun)),
           // 足す Aftersun と、単独の Warm。選んでいる物をもう一度たたくと外れる
@@ -237,8 +237,8 @@ export class Camera {
       h("div", { class: "cam-phead" }, h("b", {}, "設定"), h("button", { class: "cam-done", onClick: () => this.toggleSets(false) }, "完了")),
       pick("ガイド", this.film ? [["3:2", "3:2"]] : FRAMES, this.film ? "3:2" : s.frame, (v) => this.setSetting("frame", v)),
       pick("タイマー", [[0, "オフ"], [3, "3秒"], [10, "10秒"]], s.timer, (v) => this.setSetting("timer", v)),
-      // 「本物寄せ」では、AF（写ルンですでは効かない）の代わりに、固定ピントの切り替えを出す
-      this.film && UT.filmLook() === "real" ? sw("ピントを固定", "本物と同じ。1mより近い物はぼける", s.filmFocus === "fix", (v) => this.setSetting("filmFocus", v ? "fix" : "auto")) : pick("AF", [["continuous", "連続"], ["single", "1回"]], this.pro.af, (v) => {
+      // 「本物寄せ」と、それを土台にする「色うすめ」では、AF（写ルンですでは効かない）の代わりに、固定ピントの切り替えを出す
+      this.film && UT.usesReal() ? sw("ピントを固定", "本物と同じ。1mより近い物はぼける", s.filmFocus === "fix", (v) => this.setSetting("filmFocus", v ? "fix" : "auto")) : pick("AF", [["continuous", "連続"], ["single", "1回"]], this.pro.af, (v) => {
         if (v === this.pro.af) return;
         this.setPro("af", v);
         bridge.haptic("tick");
@@ -1186,7 +1186,7 @@ export class Camera {
   fixFocus(flash) {
     const k = this.caps(), l = this.live || {}, f = l.focus;
     if (flash && f > 4 && l.af !== 2 && l.af !== 4) return false;
-    return this.film && this.v3 && UT.filmLook() === "real" && this.settings.filmFocus === "fix" && k.sensor && k.minFocus > 1 / FILM_FOCUS_M && f > 1 / FILM_FOCUS_M;
+    return this.film && this.v3 && UT.usesReal() && this.settings.filmFocus === "fix" && k.sensor && k.minFocus > 1 / FILM_FOCUS_M && f > 1 / FILM_FOCUS_M;
   }
   releaseFocus() {
     if (!this.focusFixed) return;
@@ -1271,7 +1271,7 @@ export class Camera {
         if (all[this.cam.id] !== t.meta.aperture) pref("cameraAperture", { ...all, [this.cam.id]: t.meta.aperture });
       }
       const cv = document.createElement("canvas");
-      this.engine.renderThumb(t, look, cv, look.core === UT.UTSURUN_CORE && UT.filmLook() === "real" ? params : null);
+      this.engine.renderThumb(t, look, cv, look.core === UT.UTSURUN_CORE && UT.usesReal() ? params : null);
       shot.url = cv.toDataURL("image/jpeg", 0.85);
       this.els.thumb.style.backgroundImage = `url(${shot.url})`;
       this.els.thumb.classList.add("is-on");
@@ -1287,7 +1287,7 @@ export class Camera {
       const d = await Promise.race([readDepth(this.engine.depthInput()), new Promise((_, no) => setTimeout(() => no(new Error("時間切れ")), 25000))]);
       if (!mine()) return;
       this.engine.setDepth(d.data, d.width, d.height);
-      if (UT.filmLook() === "real") keepDepth(bridge.keyOf(it), this.engine.depth); // 一覧の小さな画も、同じ距離で描けるようにする
+      if (UT.usesReal()) keepDepth(bridge.keyOf(it), this.engine.depth); // 一覧の小さな画も、同じ距離で描けるようにする
     } catch (e) {
       console.warn("real depth", e);
     }
@@ -1300,7 +1300,7 @@ export class Camera {
     const im = await e.openRaw(buf, { core: p.core, still: () => !e.held }), mine = () => !e.held && e.image === im;
     if (!im) return null;
     e.setParams(p);
-    if (p.core === UT.UTSURUN_CORE && UT.filmLook() === "real") await this.realDepth(mine, it);
+    if (p.core === UT.UTSURUN_CORE && UT.usesReal()) await this.realDepth(mine, it);
     return mine() ? e.exportJpeg({ maxSide: 0, quality: 0.95 }) : null;
   }
 

@@ -4,7 +4,7 @@
 import { defaultParams, lookParams, lookState, sunCoreOf, sunGainOf, SOLO_CORES, SUN_CORES } from "../engine/engine.js";
 import { readDepth } from "../engine/depth.js";
 import { shotInfo } from "../engine/exif.js";
-import { UTSURUN_CORE, filmLook, setFilmLook } from "../engine/utsurun.js";
+import { UTSURUN_CORE, filmLook, setFilmLook, usesReal } from "../engine/utsurun.js";
 import { keepDepth } from "./depth-memo.js";
 import * as bridge from "./bridge.js";
 import { cropForAspect, panCrop, rotateCrop, zoomCrop } from "./crop.js";
@@ -262,9 +262,9 @@ export class Editor {
   }
 
   // ---------- レンズのぼけ（2026-12-04）----------
-  // 「本物寄せ」は、フラッシュなしの写真でも空を見分けるのに距離を使う（2026-12-23）
+  // 「本物寄せ」は、フラッシュなしの写真でも空を見分けるのに距離を使う（2026-12-23）。それを土台にする「色うすめ」も同じ
   realOn() {
-    return !!this.params && lookState(this.params).film && filmLook() === "real";
+    return !!this.params && lookState(this.params).film && usesReal();
   }
 
   needDepth() {
@@ -739,7 +739,8 @@ export class Editor {
       h("div", { class: "ed-ln" }),
       line(L("Camera", "現像"), this.words([["Sunglasses", !st.film, () => st.film && setFilm(false)], ["写ルンです", st.film, () => !st.film && setFilm(true)]])),
       // 写ルンですの写り（2026-12-16）: 前の写り（12-04〜12-13 の版）と、本物寄せを選べる（「新しい写り」は 2026-12-24 に選択肢から外した。式は残してある）。フラッシュなしにも効く。どの写真にも同じ選びが効く（写真ごとではない）
-      ...(st.film ? [line(L("Film look", "写り"), this.words([["前の写り", filmLook() === "old", () => setLook("old")], ["本物寄せ", filmLook() === "real", () => setLook("real")]]))] : []),
+      // 2026-12-25 色うすめ（色が薄く写った時の写ルンです）を足した。前の写り・本物寄せは、そのまま選べる
+      ...(st.film ? [line(L("Film look", "写り"), this.words([["前の写り", filmLook() === "old", () => setLook("old")], ["本物寄せ", filmLook() === "real", () => setLook("real")], ["色うすめ", filmLook() === "pale", () => setLook("pale")]]))] : []),
       line(L("Edits", "設定"), this.words([
         [L("Copy", "コピー"), false, () => {
           const { crop, focus, flash, ...rest } = clone(this.params); // ピントの位置と、撮った時の印（フラッシュ）は写真ごとなので、切り抜きと同じく持ち出さない
@@ -765,7 +766,7 @@ export class Editor {
         h("span", { class: "ed-row-k" }, L("Delete this photo", "この写真を削除")), h("small", {}, "元の RAW を消します。元に戻せません")),
       h("p", { class: "ed-shot num" }, this.shot || ""),
     ];
-    if (st.film) return [h("p", { class: "note ed-film-note" }, filmLook() === "real" ? "写ルンですで現像しています。本物の写ルンですの写真から、色と明るさの決まりを割り出して描いています。" : "写ルンですで現像しています。フィルムと写真屋の処理で描きます。明るい外は、撮った時の光の量のまま写ります。暗い所は、写る明るさまで持ち上げます。"), ...tail];
+    if (st.film) return [h("p", { class: "note ed-film-note" }, filmLook() === "pale" ? "写ルンですで現像しています。色が薄く写った時の写ルンですの写りです。本物寄せを土台に、前の写りの色をのせて、明るく抜いています。" : filmLook() === "real" ? "写ルンですで現像しています。本物の写ルンですの写真から、色と明るさの決まりを割り出して描いています。" : "写ルンですで現像しています。フィルムと写真屋の処理で描きます。明るい外は、撮った時の光の量のまま写ります。暗い所は、写る明るさまで持ち上げます。"), ...tail];
     // 前に直した写真が、一覧から外したルック（Nostalgia など）のままなら、その札も出す（選び直すまでそのまま使える）
     const listed = [...SUN_CORES, ...SOLO_CORES];
     const ids = [...listed, ...(st.sun && !listed.includes(st.sun) ? [st.sun] : [])];

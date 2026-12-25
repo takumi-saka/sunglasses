@@ -5,7 +5,7 @@ import { deleteEdit, editedKeys, getEdit } from "./store.js";
 import { h, toast } from "./ui.js";
 import { mergeParams } from "./editor.js";
 import { L, LANG } from "./knobs.js";
-import { UTSURUN_CORE, filmLook } from "../engine/utsurun.js";
+import { UTSURUN_CORE, filmLook, usesReal } from "../engine/utsurun.js";
 
 const THUMB_CACHE = "sg-thumbs-v2"; // v2: RAW から作る形に変えた（2026-11-05）
 const LONG_PRESS_MS = 400; // Android の長押しの標準（ViewConfiguration.getLongPressTimeout の既定）
@@ -302,8 +302,9 @@ export class Library {
     if (params) ck += `:e${edit.updatedAt || 0}`;
     if (big) ck += ":L";
     // 写ルンですの「本物寄せ」は、前に作った小さな画と分ける。距離の控えがある写真は、それも使って作り直す（2026-12-23）
-    const depth = look.core === UTSURUN_CORE && filmLook() === "real" ? await recallDepth(key) : null;
-    if (look.core === UTSURUN_CORE && filmLook() === "real") ck += depth ? ":reald" : ":real";
+    // 2026-12-25「色うすめ」も同じ（名前は :pale・:paled で分ける）
+    const depth = look.core === UTSURUN_CORE && usesReal() ? await recallDepth(key) : null;
+    if (look.core === UTSURUN_CORE && usesReal()) ck += `:${filmLook()}${depth ? "d" : ""}`;
     if (this.urls.has(ck)) return this.urls.get(ck);
     const req = new Request(new URL(`thumb/${encodeURIComponent(ck)}.jpg`, document.baseURI));
     let cache = null;
