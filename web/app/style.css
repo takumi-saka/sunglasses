@@ -212,6 +212,9 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .ed-word.is-changed::after { content: ""; position: absolute; left: 50%; bottom: 2px; margin-left: -1.5px; width: 3px; height: 3px; border-radius: 50%; background: rgba(255,255,255,.8); }
 .ed-words.is-spread { justify-content: space-around; margin: 0; padding: 2px 16px 0; }
 .ed-words.is-scroll { flex: 1; min-width: 0; margin: 0; overflow-x: auto; scrollbar-width: none; }
+.ed-words.is-fit { flex: 0 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; } /* 行に入り切らない分だけ横に送る（写りの選び。2026-12-28） */
+.ed-words.is-fit::-webkit-scrollbar { display: none; }
+.ed-words.is-fit .ed-word { padding: 12px 6px; font-size: 13.5px; }
 .ed-crop-head { display: flex; align-items: center; padding: 0 15px; }
 .ed-shot { margin: 8px 24px 12px; font-size: 12px; color: rgba(255,255,255,.42); }
 
@@ -402,6 +405,9 @@ html.is-land-cam .cam-meta { width: max-content; max-width: 86px; translate: 0 -
 .cam-phead { display: flex; align-items: center; gap: 20px; height: 52px; padding: 0 24px; }
 .cam-phead b { font-size: 17px; font-weight: 500; letter-spacing: .01em; }
 .cam-kind { padding: 10px 0; font-size: 14.5px; opacity: .5; }
+.cam-film-look { overflow-x: auto; scrollbar-width: none; } /* 写りが 5 つになったので、はみ出す分は横に送る（2026-12-28） */
+.cam-film-look::-webkit-scrollbar { display: none; }
+.cam-film-look .cam-kind { flex: none; white-space: nowrap; }
 .cam-kind.is-on { opacity: 1; font-weight: 500; }
 .cam-done { margin-left: auto; padding: 10px 0 10px 16px; font-size: 14.5px; opacity: .9; }
 /* ルック: 小さな画を横に並べ、選んでいる物に白い枠 */

@@ -172,6 +172,8 @@ export function frameStats(small, sw, sh, cropToSrc, toRgb, k, aspect, exposure 
       const at = (x, y, c) => small[(y * sw + x) * 3 + c];
       const ap0 = [0, 1, 2].map((c) => (at(xa, ya, c) * (1 - fx) + at(xb, ya, c) * fx) * (1 - fy) + (at(xa, yb, c) * (1 - fx) + at(xb, yb, c) * fx) * fy);
       const rgb = mul3(toRgb, ap0[0], ap0[1], ap0[2]);
+      // zf（安定版だけ）: 青い層の床。橙の光では sRGB の青がマイナスに振れるが、フィルムの層にマイナスは無いので、目で見た青の量（XYZ の Z）の zf 倍より下にしない
+      if (Q.zf) rgb[2] = Math.max(rgb[2], Q.zf * (0.01773 * rgb[0] + 0.10948 * rgb[1] + 0.87296 * rgb[2]));
       const r2 = ((u - 0.5) * (u - 0.5) * aspect * aspect + (v - 0.5) * (v - 0.5)) / r2den;
       const f = kk / Math.pow(1 + Q.vig * r2, 2);
       for (let c = 0; c < 3; c++) {
@@ -188,12 +190,22 @@ export function frameStats(small, sw, sh, cropToSrc, toRgb, k, aspect, exposure 
   for (let j = 0; j < GH; j++) {
     for (let i = 0; i < GW; i++) {
       const p = j * GW + i, h = [H[p * 3] + flare[0], H[p * 3 + 1] + flare[1], H[p * 3 + 2] + flare[2]];
-      const d = density(mul3(M, h[0], h[1], h[2]), Q);
+      const mh = mul3(M, h[0], h[1], h[2]);
+      // mg（安定版だけ）: 層の混ざりで引く量の守り。その層に当たった光の mg 倍より下にしない
+      if (Q.mg) for (let c = 0; c < 3; c++) mh[c] = Math.max(mh[c], Q.mg * h[c]);
+      const d = density(mh, Q), e3 = [0, 0, 0];
       let l = 0;
       for (let c = 0; c < 3; c++) {
         const e = d[c] / FILM.gamma[c] + FILM.x0 + td[c] - FILM.xgray;
         chan[c] += e;
         l += e / 3;
+        e3[c] = e;
+      }
+      // lum_spread（安定版だけ）: 明るさの見積もりで、いちばん多い色からこの値（log10）より下の色は、そこまで有るものとして数える。
+      // 青がほとんど写らない電球色のコマを「暗いコマ」と見誤って、赤を焼きすぎるのを止める
+      if (Q.lum_spread != null) {
+        const top = Math.max(e3[0], e3[1], e3[2]) - Q.lum_spread;
+        l += ((Math.max(e3[0], top) + Math.max(e3[1], top) + Math.max(e3[2], top)) / 3 - l) * (Q.lum_w ?? 1); // lum_w = 効かせる割合（anoStats が決める）
       }
       lum[p] = l;
       const wt = Math.exp(-(Math.pow((i - GW / 2) / (GW / 2), 2) + Math.pow((j - GH / 2) / (GH / 2), 2)) * 0.8); // まん中を重く見る
@@ -203,29 +215,78 @@ export function frameStats(small, sw, sh, cropToSrc, toRgb, k, aspect, exposure 
   }
   const sorted = Float32Array.from(lum).sort();
   const mean = wl / ws, p5 = percentile(sorted, 5), p95 = percentile(sorted, 95), p99 = percentile(sorted, 99);
-  const key = Q.wm * mean + (1 - Q.wm) * (p95 - Q.hi_off);
-  let shift = clamp(Q.kd * (key - Q.bias), -Q.lift_max, Q.dark_max);
+  // 暗い背景（ほぼ光が当たっていない所）が画面に占める度合い（3 割で 1。夜のフラッシュのコマで 1 になる）
   const floor = FILM.x0 - FILM.xgray;
+  let dark = 0;
+  for (let p = 0; p < n; p++) if (lum[p] < floor + 0.3) dark++;
+  const dk = Math.min(dark / n / 0.3, 1);
+  let key = Q.wm * mean + (1 - Q.wm) * (p95 - Q.hi_off);
+  // hi_knee（安定版だけ）: [明るい所が平均をどれだけ上回るまで、今までどおりに見るか（log10）, それを超えた分に掛ける割合]。
+  // 空や窓が明るく、手前が暗いコマ（明暗の幅が広いコマ）を、明るい所に合わせて暗く焼きすぎるのを止める。
+  // 明暗の幅がふつうのコマ（焼肉など）・全体が明るい外のコマは変わらない。暗い背景のコマ（夜のフラッシュ）は、背景の度合いに応じて今までどおりに戻す
+  // hi_mid（安定版だけ）: [ここまでは変えない, ここから今までどおり]。画面のまん中（縦横とも中央の 1/3）が明るい物で占められている割合 cb で決める。
+  // 映画館のスクリーン・近くの手・白い皿のように、明るい物が主役のコマ（まん中に写る）は、今までどおり明るい所に合わせて焼く。窓や空は端に写るので、ここには掛からない（中央重点の測り方）
+  let cb = 0, keep = dk;
+  if (Q.hi_knee) {
+    const thr = mean + Q.hi_off + Q.hi_knee[0];
+    let m = 0, c = 0;
+    for (let j = Math.floor(GH / 3); j < Math.ceil((GH * 2) / 3); j++) {
+      for (let i = Math.floor(GW / 3); i < Math.ceil((GW * 2) / 3); i++) {
+        m++;
+        if (lum[j * GW + i] > thr) c++;
+      }
+    }
+    cb = c / m;
+    if (Q.hi_mid) keep = Math.max(dk, clamp((cb - Q.hi_mid[0]) / (Q.hi_mid[1] - Q.hi_mid[0]), 0, 1));
+  }
+  if (Q.hi_knee) {
+    const ex = p95 - Q.hi_off - mean, e0 = Q.hi_knee[0], r = 1 + (Q.hi_knee[1] - 1) * (1 - keep);
+    if (ex > e0) key = mean + (1 - Q.wm) * (e0 + (ex - e0) * r);
+  }
+  let shift = clamp(Q.kd * (key - Q.bias), -Q.lift_max, Q.dark_max);
   if (Q.hi_cap) {
     // 白飛びの守り: いちばん明るい所（上位 1%）が決めた値より明るく仕上がらないように、コマ全体を暗くする。
     // 暗い背景（ほぼ光が当たっていない所）が画面の 3 割を超えたコマ（夜のフラッシュ）では、強く守る
-    let dark = 0;
-    for (let p = 0; p < n; p++) if (lum[p] < floor + 0.3) dark++;
-    const cap = Q.hi_cap[1] + (Q.hi_cap[0] - Q.hi_cap[1]) * Math.min(dark / n / 0.3, 1);
-    shift = Math.max(shift, p99 - cap);
+    const cap = Q.hi_cap[1] + (Q.hi_cap[0] - Q.hi_cap[1]) * dk;
+    // hi_cap_w（安定版だけ）: 白飛びの守りを効かせる割合（1 で今までどおり、全部守る）。空や窓まで守ろうとして、手前の物が黒く沈むのを止める。
+    // 暗い背景のコマ（夜のフラッシュ。白い皿が飛びやすい）は、背景の度合いに応じて 1 に戻し、今までどおり守る
+    const need = p99 - cap;
+    if (Q.hi_cap_w == null) shift = Math.max(shift, need);
+    else if (need > shift) shift += (need - shift) * (Q.hi_cap_w + (1 - Q.hi_cap_w) * keep);
   }
   const all = (chan[0] + chan[1] + chan[2]) / 3 / n;
-  const col = chan.map((s) => clamp(Q.kc * (s / n - all), -Q.kc_max, Q.kc_max));
+  let col = chan.map((s) => clamp(Q.kc * (s / n - all), -Q.kc_max, Q.kc_max)), ov = 0;
+  // kc_over・kc_gate・sep_cast・rot_cast（安定版だけ）: 色の片寄りが、機械の合わせの上限（kc_max / kc）を超えたコマだけに効く直し。
+  // kc_over = 超えた分を直す強さ [多すぎる色を引く, 足りない色を足す]。kc_gate = 赤（青）が多すぎる分は、緑と反対側の色の差がこの値より大きい時だけ直す
+  // sep_cast = [色かぶりの強いコマでの色の分かれ方, そこまで下がり切る「超えた分」, 下げた分だけ暗くなるのを焼きで戻す量]。rot_cast = 暗い所〜中くらいの赤茶色を黄の方へ回す [角度, 暗い側, 明るい側]
+  if (Q.kc_over) {
+    const dv = chan.map((s) => s / n - all), lim = Q.kc_max / Q.kc, ko = Q.kc_over;
+    col = dv.map((d, c) => {
+      // kc_free: 上限を超えても、味として残す色かぶりの量（焼肉の部屋の明かりで 0.16、トマトの夜で 0.09。これより強い色かぶりだけを直す）
+      let over = Math.max(Math.abs(d) - lim - (Q.kc_free || 0), 0);
+      if (d > 0 && c !== 1 && Q.kc_gate != null) over = Math.min(over, Math.max(Math.abs(dv[1] - dv[2 - c]) - Q.kc_gate, 0));
+      ov = Math.max(ov, over);
+      return clamp(Q.kc * d, -Q.kc_max, Q.kc_max) + (d > 0 ? ko[0] : -ko[1]) * over;
+    });
+  }
+  const sc = Q.sep_cast, cast = sc ? clamp(ov / sc[1], 0, 1) : 0;
   // 薄いネガ（暗いコマ）は、フィルムの素の濃さを黒の床にして、明暗を引き伸ばす
   const gain = 1 + (clamp(Q.crange / Math.max(p95 - p5, 1e-3), 1, Q.cmax) - 1) * clamp(-shift / 0.5, 0, 1);
   const warm = [Q.warm[0] / 2 - Q.warm[1] / 2, Q.warm[1], -Q.warm[0] / 2 - Q.warm[1] / 2];
-  const print = shift - exposure * Math.log10(2);
-  return { flare, gain, offset: [0, 1, 2].map((c) => -print - col[c] + warm[c]), shift, col, key, mean, p5, p95, p99 };
+  const print = shift - exposure * Math.log10(2) - (sc ? (sc[2] || 0) * cast : 0);
+  const st = { flare, gain, offset: [0, 1, 2].map((c) => -print - col[c] + warm[c]), shift, col, key, mean, p5, p95, p99 };
+  if (sc) st.sep = Q.sep - (Q.sep - sc[0]) * cast;
+  if (Q.rot_cast) st.crot = Q.rot_cast[0] * cast;
+  if (Q.kc_over) st.ov = ov;
+  st.cast = cast;
+  st.dk = dk;
+  st.cb = cb;
+  return st;
 }
 
 // ---------- ここから、あの頃の shaders.js（写ルンですの 5 つ）のまま ----------
 // 元の画（AP0、端末が決めた白）→ フィルムに当たる光の量（昼の光の白の sRGB の原色。18% の灰色がちょうどよく写る量 = 1）
-export const FS_UTS_EXPOSE = fs(`
+const SRC_EXPOSE = `
 uniform sampler2D uSrc;
 uniform mat3 uXf;
 uniform mat3 uToRgb;
@@ -233,7 +294,8 @@ uniform float uK;
 void main() {
   vec3 ap0 = texture(uSrc, (uXf * vec3(vUv, 1.0)).xy).rgb;
   o = vec4(max(uToRgb * ap0, 0.0) * uK, 1.0);
-}`);
+}`;
+export const FS_UTS_EXPOSE = fs(SRC_EXPOSE);
 
 // センサーのノイズを消す（光の量の平方根の上で。ノイズの大きさが明るさによらず、ほぼそろう）。
 // 明るさ: 近くの似た明るさの所だけでならす（輪郭は残る）。色: もっと広くならす（色の点々を消す）。uAmt = 0〜1
@@ -289,7 +351,7 @@ void main() {
 }`);
 
 // レンズ（にじみ・四隅・かぶり）→ ネガの濃さ → 粒 → 写真屋の機械（明るさと色の合わせ → 印画紙の線）→ sRGB
-export const FS_UTS_FILM = fs(`
+const SRC_FILM = `
 uniform sampler2D uBlurA; // 光の量を、まん中のにじみの分だけぼかした物
 uniform sampler2D uBlurB; // 角のにじみの分だけぼかした物
 uniform sampler2D uNoise;
@@ -372,7 +434,8 @@ void main() {
   R = clamp(Y + (R - Y) * uSat, 0.0, 1.0);
   if (uFinOn == 1) R = finishColor(R);
   o = vec4(l2s(R), 1.0);
-}`);
+}`;
+export const FS_UTS_FILM = fs(SRC_FILM);
 
 // 写真屋の機械の輪郭強調（sRGB の値のまま）
 export const FS_UTS_SHARP = fs(`
@@ -385,18 +448,87 @@ void main() {
 }`);
 
 // ---------- ここから、あの頃の engine.js の描く順（this を eng に替えただけ）----------
-export const PROGRAMS = { anoExpose: FS_UTS_EXPOSE, anoNr: FS_UTS_NR, anoNoise4: FS_NOISE4, anoFilm: FS_UTS_FILM, anoSharp: FS_UTS_SHARP };
+// 安定版のシェーダー: 上の「あの頃」の文を、書き替える所だけ差し替えて作る（上の文そのものには触らない。差し替える所が見つからなければ止まる）
+const patch = (src, list) => list.reduce((s, [from, to]) => {
+  if (!s.includes(from)) throw new Error("uts-ano: 差し替える所が無い: " + from.slice(0, 40));
+  return s.replace(from, to);
+}, src);
+const FS_PLUS_EXPOSE = fs(patch(SRC_EXPOSE, [
+  ["uniform float uK;", "uniform float uK;\nuniform float uZf;   // 青い層の床（0 で何もしない）"],
+  ["  o = vec4(max(uToRgb * ap0, 0.0) * uK, 1.0);", "  vec3 v = uToRgb * ap0;\n  if (uZf > 0.0) v.b = max(v.b, uZf * dot(v, vec3(0.01773, 0.10948, 0.87296)));\n  o = vec4(max(v, 0.0) * uK, 1.0);"],
+]));
+const FS_PLUS_FILM = fs(patch(SRC_FILM, [
+  ["const float LN10", `uniform float uMg;        // 層の混ざりで引く量の守り（0 で何もしない）
+uniform vec3 uCastRot;    // 色かぶりの強いコマで、暗い所〜中くらいの赤茶色を黄の方へ回す [角度（度）, 暗い側, 明るい側]（角度 0 で何もしない）
+uniform float uHueKeep;   // 色あいを、印画紙の曲線を通る前の色から取る割合（試し。0 で何もしない）
+const float LN10`],
+  ["  float h2 = radians(h + uFin[9] * wblue * bright + uFin[11] * wwarm * bright + uFin[12] * wwarm * dark + uFin[13] * wgreen);", `  float hh = h > 180.0 ? h - 360.0 : h;
+  float wcast = uCastRot.x * sst(10.0, 35.0, hh) * (1.0 - sst(70.0, 110.0, hh)) * (1.0 - sst(uCastRot.y, uCastRot.z, L));
+  float h2 = radians(h + uFin[9] * wblue * bright + uFin[11] * wwarm * bright + uFin[12] * wwarm * dark + uFin[13] * wgreen + wcast);`],
+  ["void main() {", `vec3 keepHue(vec3 lin, vec3 de) {
+  vec3 lab = OK_M2 * pow(max(OK_M1 * lin, 0.0), vec3(1.0 / 3.0));
+  vec3 lr = OK_M2 * pow(max(OK_M1 * exp(LN10 * de), 0.0), vec3(1.0 / 3.0));
+  float C = length(lab.yz), Cr = length(lr.yz);
+  if (C < 1e-6 || Cr < 1e-6) return lin;
+  vec2 d0 = lab.yz / C, d1 = lr.yz / Cr;
+  if (dot(d0, d1) < -0.8) return lin;
+  vec2 d = normalize(mix(d0, d1, uHueKeep * sst(0.0, 0.02, Cr)));
+  vec3 lms = OK_M2I * vec3(lab.x, C * d);
+  return clamp(OK_M1I * (lms * lms * lms), 0.0, 1.0);
+}
+void main() {`],
+  ["  vec3 x = log(max(uMix * H, 3.98e-6)) / LN10 + uFilm.w;", "  vec3 x = log(max(max(uMix * H, uMg * H), 3.98e-6)) / LN10 + uFilm.w;"],
+  ["  if (uFinOn == 1) R = finishColor(R);", `  if (uHueKeep > 0.0) {
+    vec3 xr = x + uOffset / uGain;
+    R = keepHue(R, xr - (xr.r + xr.g + xr.b) / 3.0);
+  }
+  if (uFinOn == 1) R = finishColor(R);`],
+]));
+export const PROGRAMS = { anoExpose: FS_UTS_EXPOSE, anoNr: FS_UTS_NR, anoNoise4: FS_NOISE4, anoFilm: FS_UTS_FILM, anoSharp: FS_UTS_SHARP, anoExposeP: FS_PLUS_EXPOSE, anoFilmP: FS_PLUS_FILM };
+
+// ---------- 安定版「あの頃＋」（2026-12-28）。MODE.stable（写りの選びが "ano2"）の時だけ動く。「あの頃」（"ano"）は、上の式のまま（1 画素も変わらない）----------
+// 「あの頃」の味（白を合わせない・赤が濃く残る・影が緑に寄る・明るい所がクリーム色）はそのままに、崩れる場面だけを直す:
+//   (1) 窓や空のある写真で、手前が黒く沈む → 明るい所に合わせて暗く焼きすぎない（hi_knee・hi_cap_w）。フラッシュの写真と、暗い背景のコマは今までどおり
+//   (2) 電球色の強い店で、赤とクリーム色の 2 色に潰れる → 焼肉の部屋の明かりより強い光・強い色かぶりの分だけ直す（cast・kc_free ほか）
+// 焼肉・トマト・パスタ・青空など、もともと良く写るコマは「あの頃」と同じ絵になる（実際の写真で確かめた）
+export const PLUS = {
+  cast: [-0.12, 0.26, -0.48, 0.02],
+  p: {
+    hi_knee: [0.1, 0], hi_cap_w: 0.3, hi_mid: [0.25, 0.5], // hi_mid: まん中の 1/4 までが明るい物なら変えない、半分を超えたら今までどおり（映画館のスクリーン・近くの手を飛ばさない）
+    kc_over: [1.0, 0.7], kc_gate: 0.25, kc_free: 0.2, sep_cast: [1.0, 0.1, 0.1], rot_cast: [25, 0.55, 0.8], lum_spread: 0.9, cast_gate: true,
+  },
+};
+export const MODE = { stable: false }; // engine.js が、描く前に写りの選びから入れる
+const plusOf = () => TUNE.plus || (MODE.stable ? PLUS : null); // TUNE.plus は確かめ用（dev/check.html）
+// cast: 光の色の上限 [赤寄りの下限, 赤寄りの上限, 青寄りの下限, 青寄りの上限]（端末が決めた白の、緑に対する赤・青の比の自然対数）。
+//       この枠の中の光（昼の外・焼肉の部屋の明かり）は、そのまま写す。枠より強い光（居酒屋の電球など）は、枠の端の色の光として写す
+function castWhite(light, lim) {
+  if (!light || !Array.isArray(light.ratio) || !(light.ratio[0] > 0 && light.ratio[1] > 0 && light.ratio[2] > 0)) return undefined;
+  const r = light.ratio, a = Math.log(r[0] / r[1]), b = Math.log(r[2] / r[1]), a2 = clamp(a, lim[0], lim[1]), b2 = clamp(b, lim[2], lim[3]);
+  return a2 === a && b2 === b ? undefined : [Math.exp(a - a2), 1, Math.exp(b - b2)];
+}
 
 // コマごとに 1 回だけ決める量（光の量の倍率・白の直し・写真屋の機械の合わせ）
 export function anoStats(im, cropToSrc, ap0ToSrgb, aspect, exposure, flash) {
-  const toRgb = toDaylightSrgb(im.meta && im.meta.light, ap0ToSrgb, flash ? FLASH_WHITE : undefined), { k, lifted } = exposureOf(im, flash);
-  const st = frameStats(im.small, 160, Math.round(im.small.length / 480), cropToSrc, toRgb, k, aspect, exposure, rules(flash, lifted));
-  return { toRgb, k, lifted, nr: noiseAmount(im.meta), nrSigma: noiseSigma(im.meta, k), ...st };
+  const S = plusOf(), Q = S && S.p ? { ...P, ...S.p } : P;
+  const white = flash ? FLASH_WHITE : S && S.cast ? castWhite(im.meta && im.meta.light, S.cast) : undefined;
+  const toRgb = toDaylightSrgb(im.meta && im.meta.light, ap0ToSrgb, white), { k, lifted } = exposureOf(im, flash, Q);
+  // フラッシュをたいた写真の明るさの決め方は、安定版でも今までどおり（近くの白い物を守る）
+  const R = rules(flash, lifted, Q), Rf = flash && (R.hi_knee || R.hi_cap_w != null) ? { ...R, hi_knee: null, hi_cap_w: null } : R;
+  const stats = (q) => frameStats(im.small, 160, Math.round(im.small.length / 480), cropToSrc, toRgb, k, aspect, exposure, q);
+  let st;
+  if (Rf.cast_gate) {
+    // cast_gate: 色かぶりの直し（lum_spread・zf・mg）を、強い色かぶりのコマだけに効かせる。
+    // まず直しなしで色の片寄りを測り、味として残す量（kc_free）を超えた度合い w（0〜1）を出す。w = 0 のコマ（焼肉・トマトなど）は、色も明るさも「あの頃」のまま
+    const st1 = stats({ ...Rf, zf: 0, mg: 0, lum_spread: null }), w = st1.cast || 0, zf = (Rf.zf || 0) * w, mg = (Rf.mg || 0) * w;
+    st = w > 0 ? { ...stats({ ...Rf, zf, mg, lum_w: w }), zf, mg } : { ...st1, zf: 0, mg: 0 };
+  } else st = stats(Rf);
+  return { toRgb, k, lifted, nr: noiseAmount(im.meta), nrSigma: noiseSigma(im.meta, k), ...st, Q };
 }
 
 // 切り抜きと露出のつまみが同じなら作り直さない（写真が替わったら作り直す）
 export function anoFrame(eng, aspect) {
-  const Pm = eng.params, im = eng.image, flash = !!Pm.flash, key = JSON.stringify([Pm.crop, Pm.exposure, aspect.toFixed(4), flash]);
+  const Pm = eng.params, im = eng.image, flash = !!Pm.flash, key = JSON.stringify([Pm.crop, Pm.exposure, aspect.toFixed(4), flash, plusOf() || 0]);
   if (eng.anoCache && eng.anoCache.key === key && eng.anoCache.im === im) return eng.anoCache;
   eng.anoCache = { key, im, ...anoStats(im, eng._cropToSrc(), eng.ap0ToSrgb, aspect, Pm.exposure, flash) };
   return eng.anoCache;
@@ -404,11 +536,12 @@ export function anoFrame(eng, aspect) {
 
 // src: 元の画（AP0）。xf: 描く範囲の中の位置 → 元の画の位置。f: コマごとに決める量（anoStats の形）
 export function anoDraw(eng, src, xf, f, VW, VH, x0, y0, bw, bh, { grain = true } = {}) {
-  const Q = P, F = FILM;
+  const Q = f.Q || P, F = FILM;
   const rt = () => eng._rt(bw, bh);
   const toCrop = [bw / VW, 0, x0 / VW, 0, bh / VH, y0 / VH, 0, 0, 1];
   let H = rt();
-  eng._pass("anoExpose", H, { uSrc: src, uXf: xf, uToRgb: f.toRgb, uK: f.k / GRAY });
+  const plus = Q !== P; // 安定版の時だけ、差し替えたシェーダーを使う（あの頃は、元のシェーダーのまま）
+  eng._pass(plus ? "anoExposeP" : "anoExpose", H, { uSrc: src, uXf: xf, uToRgb: f.toRgb, uK: f.k / GRAY, ...(plus ? { uZf: f.zf ?? Q.zf ?? 0 } : {}) });
   const scale = Math.max(VW, VH) / 1500;
   if (f.nr > 0) {
     const o = rt();
@@ -436,13 +569,14 @@ export function anoDraw(eng, src, xf, f, VW, VH, x0, y0, bw, bh, { grain = true 
   }
   const gy = (1 - Q.grain_rho) / (gc * gc), gz = Q.grain_rho + (1 - Q.grain_rho - gy) / 3;
   const film = rt(), den = (VW * VW + VH * VH) / 4;
-  eng._pass("anoFilm", film, {
+  eng._pass(plus ? "anoFilmP" : "anoFilm", film, {
+    ...(plus ? { uMg: f.mg ?? Q.mg ?? 0, uCastRot: [f.crot || 0, Q.rot_cast ? Q.rot_cast[1] : 0.55, Q.rot_cast ? Q.rot_cast[2] : 0.8], uHueKeep: Q.hue_keep || 0 } : {}),
     uBlurA: A, uBlurB: B, uNoise: noise || A, uToCrop: toCrop, uR2: [(VW * VW) / den, (VH * VH) / den],
     uVig: Q.vig, uFlare: f.flare, uMix: mixMatrix(Q), uGamma: F.gamma, uToeD: [Q.toe_d[0], 0, Q.toe_d[1]],
     uFilm: [F.x0, F.toe, F.dmax, F.xgray], uGrainOn: noise ? 1 : 0,
     uGrain: [sigma, Math.sqrt(gy) / norm, Math.sqrt(Math.max(gz, 0)) / norm], uGrainShape: GRAIN_SHAPE,
     uGain: f.gain, uOffset: f.offset, uRange: [Q.range + Q.rng_rb[0], Q.range, Q.range + Q.rng_rb[1]],
-    uPaper: [Q.s, Q.e0, Q.nu], uSat: Q.sat, uSep: Q.sep ?? 1,
+    uPaper: [Q.s, Q.e0, Q.nu], uSat: Q.sat, uSep: f.sep ?? Q.sep ?? 1,
     uFinOn: Q.fin ? 1 : 0, uFin: Q.fin || [0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 0, 1],
   });
   eng._release([A, B, noise]);

@@ -734,7 +734,9 @@ export class Engine {
   _renderUtsurun(VW, VH, x0, y0, bw, bh) {
     const toCrop = [bw / VW, 0, x0 / VW, 0, bh / VH, y0 / VH, 0, 0, 1];
     // あの頃の写り（2026-12-27）: 2026-11-15 夜の版の式で描く。下の、いまの式は通らない
-    if (UT.filmLook() === "ano") return ANO.anoDraw(this, this.src.tex, mul33(this._cropToSrc(), toCrop), ANO.anoFrame(this, VW / VH), VW, VH, x0, y0, bw, bh);
+    // あの頃＋（2026-12-28。"ano2"）: あの頃の式に、崩れる場面だけの直しを足した物（uts-ano.js の PLUS）
+    ANO.MODE.stable = UT.filmLook() === "ano2";
+    if (UT.anoLook()) return ANO.anoDraw(this, this.src.tex, mul33(this._cropToSrc(), toCrop), ANO.anoFrame(this, VW / VH), VW, VH, x0, y0, bw, bh);
     if (this._isReal()) {
       try {
         const f = this._realFrame(this._live);
@@ -1278,7 +1280,8 @@ export class Engine {
     }
     if (uts) {
       // 写ルンです: 小さな画の全体を 1 コマと見て、同じ流れで描く（粒は入れない）
-      const flash = !!(params && params.flash), ano = UT.filmLook() === "ano"; // ano = あの頃の写り（uts-ano.js の式で描く）
+      const flash = !!(params && params.flash), ano = UT.anoLook(); // ano = あの頃の写り・あの頃＋（uts-ano.js の式で描く）
+      ANO.MODE.stable = UT.filmLook() === "ano2";
       const toRgb = UT.toDaylightSrgb(t.meta && t.meta.light, this.ap0ToSrgb, flash ? UT.FLASH_WHITE : undefined);
       const { k, lifted } = UT.exposureOf({ kind: t.kind || "raw", meta: t.meta, key, small }, flash);
       const clip = UT.clipOf(t.meta && t.meta.light, this.ap0ToSrgb, flash);

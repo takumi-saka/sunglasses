@@ -203,8 +203,8 @@ export class Camera {
     el.replaceChildren(
       h("div", { class: "cam-phead" }, kind(!this.film, "Sunglasses", () => this.setFilm(false)), kind(this.film, "写ルンです", () => this.setFilm(true)),
         h("button", { class: "cam-done", onClick: () => this.toggleLooks(false) }, "完了")),
-      this.film ? h("div", {}, h("p", { class: "cam-looks-note" }, "写りは下から選べます。あの頃は 11 月に作った頃の写り、本物寄せは本物の写真から割り出した写り、色うすめは明るく色が抜けた写りです。"),
-        h("div", { class: "cam-phead cam-film-look" }, kind(UT.filmLook() === "ano", "あの頃", () => { UT.setFilmLook("ano"); this.toggleLooks(true); }), kind(UT.filmLook() === "old", "前の写り", () => { UT.setFilmLook("old"); this.toggleLooks(true); }), kind(UT.filmLook() === "real", "本物寄せ", () => { UT.setFilmLook("real"); this.toggleLooks(true); }), kind(UT.filmLook() === "pale", "色うすめ", () => { UT.setFilmLook("pale"); this.toggleLooks(true); })))
+      this.film ? h("div", {}, h("p", { class: "cam-looks-note" }, "写りは下から選べます。あの頃は 11 月に作った頃の写り、あの頃＋はその写りのまま暗く沈むのと赤く潰れるのを直した物、本物寄せは本物の写真から割り出した写り、色うすめは明るく色が抜けた写りです。"),
+        h("div", { class: "cam-phead cam-film-look" }, kind(UT.filmLook() === "ano2", "あの頃＋", () => { UT.setFilmLook("ano2"); this.toggleLooks(true); }), kind(UT.filmLook() === "ano", "あの頃", () => { UT.setFilmLook("ano"); this.toggleLooks(true); }), kind(UT.filmLook() === "old", "前の写り", () => { UT.setFilmLook("old"); this.toggleLooks(true); }), kind(UT.filmLook() === "real", "本物寄せ", () => { UT.setFilmLook("real"); this.toggleLooks(true); }), kind(UT.filmLook() === "pale", "色うすめ", () => { UT.setFilmLook("pale"); this.toggleLooks(true); })))
         : h("div", { class: "cam-look-row" },
           tile("cinema", this.cinema, () => this.setLook(!this.cinema, SOLO_CORES.includes(this.sun) ? null : this.sun)),
           // 足す Aftersun と、単独の Warm。選んでいる物をもう一度たたくと外れる

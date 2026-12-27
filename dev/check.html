@@ -8,6 +8,7 @@
   import { shotInfo } from "/engine/exif.js";
   import { sceneOf } from "/engine/color.js";
   import * as UT from "/engine/utsurun.js";
+  import * as ANO from "/engine/uts-ano.js";
   window.__run = async (dngUrl, width, modes) => {
     const e = window.__e || (window.__e = await Engine.create(document.getElementById("c")));
     const res = await fetch(dngUrl);
@@ -25,6 +26,10 @@
       // 確かめ用: 写ルンですの画角の切り抜き（utsCrop = 撮ったレンズの焦点距離 ÷ 32。1 なら縦横の比だけ）
       for (const n of Object.keys(UT.TUNE)) delete UT.TUNE[n];
       Object.assign(UT.TUNE, m.tune || {});
+      // 確かめ用: あの頃の写りの安定版の切り替え（"plus": {...}。無ければ、あの頃の式のまま）
+      delete ANO.TUNE.plus;
+      if (m.plus) ANO.TUNE.plus = m.plus;
+      e.anoCache = null;
       UT.setFilmLook(m.look || "new"); // 確かめでは、指定が無ければ新しい写り（"look":"old" で前の写り）
       // 確かめ用: 写ルンですの決まり（UT.P）の値を、描き方ごとに差し替える
       if (!window.__P0) window.__P0 = { ...UT.P };
@@ -58,7 +63,9 @@
       cv.height = r.height;
       cv.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(r.pixels.buffer), r.width, r.height), 0, 0);
       const u = e.utsCache && m.core === UT.UTSURUN_CORE ? { k: e.utsCache.k, lifted: e.utsCache.lifted, nr: e.utsCache.nr, nrSigma: e.utsCache.nrSigma, shift: e.utsCache.shift, sep: e.utsCache.sep, ov: e.utsCache.ov, gain: e.utsCache.gain, col: e.utsCache.col, key: e.utsCache.key, sat: e.utsCache.sat, boost: e.utsCache.boost, tint: e.utsCache.tint, p99: e.utsCache.p99, p5: e.utsCache.p5, p25: e.utsCache.p25, p95: e.utsCache.p95, flare: e.utsCache.flare } : undefined;
-      out.results.push({ ...m, uts: u, ev: e.autoEv(m.core), evNeutral: e.autoEv("neutral"), ms, png: cv.toDataURL("image/png") });
+      const ac = e.anoCache;
+      const anoSt = ac && (m.look === "ano" || m.look === "ano2") ? { k: ac.k, lifted: ac.lifted, shift: ac.shift, key: ac.key, mean: ac.mean, p5: ac.p5, p95: ac.p95, p99: ac.p99, gain: ac.gain, col: ac.col, offset: ac.offset, dk: ac.dk, ov: ac.ov, cb: ac.cb } : undefined;
+      out.results.push({ ...m, anoSt, uts: u, ev: e.autoEv(m.core), evNeutral: e.autoEv("neutral"), ms, png: cv.toDataURL("image/png") });
     }
     return out;
   };
