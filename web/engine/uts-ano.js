@@ -454,8 +454,31 @@ const patch = (src, list) => list.reduce((s, [from, to]) => {
   return s.replace(from, to);
 }, src);
 const FS_PLUS_EXPOSE = fs(patch(SRC_EXPOSE, [
-  ["uniform float uK;", "uniform float uK;\nuniform float uZf;   // 青い層の床（0 で何もしない）"],
-  ["  o = vec4(max(uToRgb * ap0, 0.0) * uK, 1.0);", "  vec3 v = uToRgb * ap0;\n  if (uZf > 0.0) v.b = max(v.b, uZf * dot(v, vec3(0.01773, 0.10948, 0.87296)));\n  o = vec4(max(v, 0.0) * uK, 1.0);"],
+  ["uniform float uK;", `uniform float uK;
+uniform float uZf;          // 青い層の床（0 で何もしない）
+uniform float uOver;        // フラッシュの写真で、センサーがあふれた所の光を戻す強さ（0 で何もしない）
+uniform float uOverTint;    // 戻す時に、その場所の本当の色あいをどれだけ戻すか（0 = 無色のまま）
+uniform sampler2D uOverMap; // 赤・青が上限を何倍超えたか（値 = log2(倍率) ÷ 2）
+uniform mat3 uOverCam;      // 元の画 → センサーの色`],
+  ["  vec3 ap0 = texture(uSrc, (uXf * vec3(vUv, 1.0)).xy).rgb;", "  vec2 uv = (uXf * vec3(vUv, 1.0)).xy;\n  vec4 s4 = texture(uSrc, uv);\n  vec3 ap0 = s4.rgb;"],
+  ["  o = vec4(max(uToRgb * ap0, 0.0) * uK, 1.0);", `  vec3 v = uToRgb * ap0;
+  if (uZf > 0.0) v.b = max(v.b, uZf * dot(v, vec3(0.01773, 0.10948, 0.87296)));
+  if (uOver > 0.0) {
+    // 前の写りの「あふれた所の戻し」と同じ式（shaders.js の FS_UTS_EXPOSE）。あふれていない画素は何も変わらない
+    float over = s4.a;
+    vec2 rb = uOverTint > 0.0 ? exp2(2.0 * texture(uOverMap, uv).rg) : vec2(1.0);
+    if (over > 1.0 || rb.x > 1.0 || rb.y > 1.0) {
+      float e = pow(over, uOver);
+      if (uOverTint > 0.0) {
+        vec3 cam = uOverCam * ap0;
+        vec2 f = e * pow(max(pow(rb, vec2(uOver)) / e, vec2(1e-3)), vec2(uOverTint));
+        vec3 cam2 = cam * vec3(max(f.x, 1.0), e, max(f.y, 1.0));
+        v = uToRgb * (ap0 + inverse(uOverCam) * (cam2 - cam));
+        if (uZf > 0.0) v.b = max(v.b, uZf * dot(v, vec3(0.01773, 0.10948, 0.87296)));
+      } else v *= e;
+    }
+  }
+  o = vec4(max(v, 0.0) * uK, 1.0);`],
 ]));
 const FS_PLUS_FILM = fs(patch(SRC_FILM, [
   ["const float LN10", `uniform float uMg;        // 層の混ざりで引く量の守り（0 で何もしない）
@@ -493,6 +516,7 @@ export const PROGRAMS = { anoExpose: FS_UTS_EXPOSE, anoNr: FS_UTS_NR, anoNoise4:
 // 焼肉・トマト・パスタ・青空など、もともと良く写るコマは「あの頃」と同じ絵になる（実際の写真で確かめた）
 export const PLUS = {
   cast: [-0.12, 0.26, -0.48, 0.02],
+  over: { gain: 1, tint: 0.6 }, // フラッシュの写真だけ: センサーがあふれた所（近くの白い皿・手）の光を、残った色の陰影から戻す。値は前の写りの OVER と同じ
   p: {
     hi_knee: [0.1, 0], hi_cap_w: 0.3, hi_mid: [0.25, 0.5], // hi_mid: まん中の 1/4 までが明るい物なら変えない、半分を超えたら今までどおり（映画館のスクリーン・近くの手を飛ばさない）
     kc_over: [1.0, 0.7], kc_gate: 0.25, kc_free: 0.2, sep_cast: [1.0, 0.1, 0.1], rot_cast: [25, 0.55, 0.8], lum_spread: 0.9, cast_gate: true,
@@ -509,8 +533,17 @@ function castWhite(light, lim) {
 }
 
 // コマごとに 1 回だけ決める量（光の量の倍率・白の直し・写真屋の機械の合わせ）
-export function anoStats(im, cropToSrc, ap0ToSrgb, aspect, exposure, flash) {
+export function anoStats(im, cropToSrc, ap0ToSrgb, aspect, exposure, flash, ov = null) {
   const S = plusOf(), Q = S && S.p ? { ...P, ...S.p } : P;
+  // フラッシュの写真で、あふれた所の光を戻す（安定版だけ）。ov = あふれの地図を持つ画か（{ tint: 赤・青の地図もあるか }。一覧の小さい絵は地図が無いので null）。
+  // 明るさの決め方（下の frameStats）は、戻す前の値のまま（暗い所は変わらない）
+  let over = null;
+  if (flash && ov && S && S.over && S.over.gain > 0) {
+    const light = ov.tint ? im.meta && im.meta.light : null;
+    const camInv = light && Array.isArray(light.cam) && light.cam.length === 9 ? inv3(light.cam) : null;
+    const toCam = camInv ? mm3(camInv, ap0ToSrgb) : null;
+    over = { ...S.over, toCam: toCam && toCam.every(Number.isFinite) ? toCam : null };
+  }
   const white = flash ? FLASH_WHITE : S && S.cast ? castWhite(im.meta && im.meta.light, S.cast) : undefined;
   const toRgb = toDaylightSrgb(im.meta && im.meta.light, ap0ToSrgb, white), { k, lifted } = exposureOf(im, flash, Q);
   // フラッシュをたいた写真の明るさの決め方は、安定版でも今までどおり（近くの白い物を守る）
@@ -523,14 +556,14 @@ export function anoStats(im, cropToSrc, ap0ToSrgb, aspect, exposure, flash) {
     const st1 = stats({ ...Rf, zf: 0, mg: 0, lum_spread: null }), w = st1.cast || 0, zf = (Rf.zf || 0) * w, mg = (Rf.mg || 0) * w;
     st = w > 0 ? { ...stats({ ...Rf, zf, mg, lum_w: w }), zf, mg } : { ...st1, zf: 0, mg: 0 };
   } else st = stats(Rf);
-  return { toRgb, k, lifted, nr: noiseAmount(im.meta), nrSigma: noiseSigma(im.meta, k), ...st, Q };
+  return { toRgb, k, lifted, nr: noiseAmount(im.meta), nrSigma: noiseSigma(im.meta, k), ...st, Q, over };
 }
 
 // 切り抜きと露出のつまみが同じなら作り直さない（写真が替わったら作り直す）
 export function anoFrame(eng, aspect) {
   const Pm = eng.params, im = eng.image, flash = !!Pm.flash, key = JSON.stringify([Pm.crop, Pm.exposure, aspect.toFixed(4), flash, plusOf() || 0]);
   if (eng.anoCache && eng.anoCache.key === key && eng.anoCache.im === im) return eng.anoCache;
-  eng.anoCache = { key, im, ...anoStats(im, eng._cropToSrc(), eng.ap0ToSrgb, aspect, Pm.exposure, flash) };
+  eng.anoCache = { key, im, ...anoStats(im, eng._cropToSrc(), eng.ap0ToSrgb, aspect, Pm.exposure, flash, im.kind === "raw" ? { tint: !!eng.overTint } : null) };
   return eng.anoCache;
 }
 
@@ -541,7 +574,7 @@ export function anoDraw(eng, src, xf, f, VW, VH, x0, y0, bw, bh, { grain = true 
   const toCrop = [bw / VW, 0, x0 / VW, 0, bh / VH, y0 / VH, 0, 0, 1];
   let H = rt();
   const plus = Q !== P; // 安定版の時だけ、差し替えたシェーダーを使う（あの頃は、元のシェーダーのまま）
-  eng._pass(plus ? "anoExposeP" : "anoExpose", H, { uSrc: src, uXf: xf, uToRgb: f.toRgb, uK: f.k / GRAY, ...(plus ? { uZf: f.zf ?? Q.zf ?? 0 } : {}) });
+  eng._pass(plus ? "anoExposeP" : "anoExpose", H, { uSrc: src, uXf: xf, uToRgb: f.toRgb, uK: f.k / GRAY, ...(plus ? { uZf: f.zf ?? Q.zf ?? 0, uOver: f.over ? f.over.gain : 0, uOverTint: f.over && f.over.toCam ? f.over.tint : 0, uOverMap: (f.over && f.over.toCam && eng.overTint) || src, uOverCam: f.over && f.over.toCam ? f.over.toCam : [1, 0, 0, 0, 1, 0, 0, 0, 1] } : {}) });
   const scale = Math.max(VW, VH) / 1500;
   if (f.nr > 0) {
     const o = rt();
