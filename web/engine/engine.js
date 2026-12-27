@@ -8,6 +8,7 @@ import * as S from "./shaders.js";
 import * as UT from "./utsurun.js";
 import { RealLook, shotInfo, FLASH_WHITE } from "./uts-real-gl.js";
 import { PaleLook, paleK1 } from "./uts-pale.js";
+import * as ANO from "./uts-ano.js";
 
 const HSL_KEYS = ["red", "orange", "yellow", "green", "aqua", "blue", "purple", "magenta"];
 const GRADE_ZONES = [["shadows", 25], ["midtones", 20], ["highlights", 25], ["global", 15]];
@@ -171,6 +172,7 @@ export class Engine {
       halSrc: S.FS_HAL_SRC, halAdd: S.FS_HAL_ADD, bloomSrc: S.FS_BLOOM_SRC, final: S.FS_FINAL,
       bokehPre: S.FS_BOKEH_PRE, bokehTile: S.FS_BOKEH_TILE, bokehDilate: S.FS_BOKEH_DILATE, bokeh: S.FS_BOKEH, bokehMix: S.FS_BOKEH_MIX,
       utsExpose: S.FS_UTS_EXPOSE, utsNr: S.FS_UTS_NR, noise4: S.FS_NOISE4, utsFilm: S.FS_UTS_FILM, utsSharp: S.FS_UTS_SHARP,
+      ...ANO.PROGRAMS, // あの頃の写り（uts-ano.js。2026-11-15 夜の版の式そのまま）
     };
     this.progs = {};
     for (const [k, src] of Object.entries(fs)) this.progs[k] = this._program(S.VS, src, k);
@@ -474,6 +476,7 @@ export class Engine {
     this.image = im;
     this.evCache = {};
     this.utsCache = null;
+    this.anoCache = null;
     this._dropReal();
     this.noiseCache = null;
     if (this.depth) this.gl.deleteTexture(this.depth.tex);
@@ -730,6 +733,8 @@ export class Engine {
   // 明るさと色のつまみは通さない（露出だけ、プリントの焼きの明るさとして効く）。白黒は仕上げ（_final）でかかる
   _renderUtsurun(VW, VH, x0, y0, bw, bh) {
     const toCrop = [bw / VW, 0, x0 / VW, 0, bh / VH, y0 / VH, 0, 0, 1];
+    // あの頃の写り（2026-12-27）: 2026-11-15 夜の版の式で描く。下の、いまの式は通らない
+    if (UT.filmLook() === "ano") return ANO.anoDraw(this, this.src.tex, mul33(this._cropToSrc(), toCrop), ANO.anoFrame(this, VW / VH), VW, VH, x0, y0, bw, bh);
     if (this._isReal()) {
       try {
         const f = this._realFrame(this._live);
@@ -1273,12 +1278,14 @@ export class Engine {
     }
     if (uts) {
       // 写ルンです: 小さな画の全体を 1 コマと見て、同じ流れで描く（粒は入れない）
-      const flash = !!(params && params.flash);
+      const flash = !!(params && params.flash), ano = UT.filmLook() === "ano"; // ano = あの頃の写り（uts-ano.js の式で描く）
       const toRgb = UT.toDaylightSrgb(t.meta && t.meta.light, this.ap0ToSrgb, flash ? UT.FLASH_WHITE : undefined);
       const { k, lifted } = UT.exposureOf({ kind: t.kind || "raw", meta: t.meta, key, small }, flash);
       const clip = UT.clipOf(t.meta && t.meta.light, this.ap0ToSrgb, flash);
-      const st = UT.frameStats(small, 160, Math.round(small.length / 480), I3, toRgb, k, w / h, params ? params.exposure || 0 : 0, UT.rules(flash, lifted), clip);
-      const r = this._utsDraw(up, I3, { toRgb, k, clip, ...st }, w, h, 0, 0, w, h, { grain: false });
+      const st = ano ? null : UT.frameStats(small, 160, Math.round(small.length / 480), I3, toRgb, k, w / h, params ? params.exposure || 0 : 0, UT.rules(flash, lifted), clip);
+      // あの頃の版の小さな画は、センサーのノイズ消しを通していなかった（nr・nrSigma を渡していなかった）。同じにする
+      const r = ano ? ANO.anoDraw(this, up, I3, { ...ANO.anoStats({ kind: t.kind || "raw", meta: t.meta, key, small }, I3, this.ap0ToSrgb, w / h, params ? params.exposure || 0 : 0, flash), nr: 0, nrSigma: 0 }, w, h, 0, 0, w, h, { grain: false })
+        : this._utsDraw(up, I3, { toRgb, k, clip, ...st }, w, h, 0, 0, w, h, { grain: false });
       const out = this._rt(w, h, true);
       this._pass("final", out, { uRgb: r.rgb, uGlow: r.rgb, uBloomOn: 0, uBloom: 0, uWarm: 0, uXf: I3, uBw: params && params.bw ? 1 : 0, uClip: 0, ...this._thumbFx(fx, w, h) });
       const px = new Uint8ClampedArray(w * h * 4);

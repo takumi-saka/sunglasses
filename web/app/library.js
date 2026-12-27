@@ -305,6 +305,7 @@ export class Library {
     // 2026-12-25「色うすめ」も同じ（名前は :pale・:paled で分ける）
     const depth = look.core === UTSURUN_CORE && usesReal() ? await recallDepth(key) : null;
     if (look.core === UTSURUN_CORE && usesReal()) ck += `:${filmLook()}${depth ? "d" : ""}`;
+    if (look.core === UTSURUN_CORE && filmLook() === "ano") ck += ":ano"; // 2026-12-27 あの頃の写りも、前に作った小さな画と分ける
     if (this.urls.has(ck)) return this.urls.get(ck);
     const req = new Request(new URL(`thumb/${encodeURIComponent(ck)}.jpg`, document.baseURI));
     let cache = null;

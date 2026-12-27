@@ -127,17 +127,27 @@ export const P_PALE_FLASH = { fin: [-0.2, -1.5, -2.02, -3.24, 3.35, -2.46, 1.135
 // 2026-12-23 "real" = 逆算の写り（下書き。uts-real.js・uts-real-gl.js）。選んだ時だけ、別の流れで描く。前の写り・新しい写りの式は通らない
 // 2026-12-25 "pale" = 色うすめ（uts-pale.js）。逆算の写りの絵に、前の写りを小さく描いた絵との色の差をのせて、明るく抜く。
 //   前の写りの式も通るので、OLD_LOOK は立てたままにする（REAL_LOOK は立てない。逆算の流れが要るかは usesReal で見る）
-let OLD_LOOK = false, REAL_LOOK = false, PALE_LOOK = false;
+// 2026-12-27 "ano" = あの頃の写り（uts-ano.js。2026-11-15 夜の版の式そのまま）。本人の指示で、カメラの写ルンですをこの写りに戻した。
+//   この日より前に別の写りを選んであった端末も、1 回だけ「あの頃の写り」に切り替える（印は sg:filmLookAno。そのあと選び直した物は、そのまま）。
+//   あの頃の式は別の部品で描くので、ここの式は通らない（OLD_LOOK は、いままでどおり立てたままにする）
+let OLD_LOOK = false, REAL_LOOK = false, PALE_LOOK = false, ANO_LOOK = false;
 try {
-  const v = JSON.parse(localStorage.getItem("sg:filmLook"));
+  let v = JSON.parse(localStorage.getItem("sg:filmLook"));
+  if (localStorage.getItem("sg:filmLookAno") !== "1") {
+    v = "ano";
+    localStorage.setItem("sg:filmLook", JSON.stringify(v));
+    localStorage.setItem("sg:filmLookAno", "1");
+  }
+  ANO_LOOK = v === "ano";
   REAL_LOOK = v === "real";
   PALE_LOOK = v === "pale";
   OLD_LOOK = !REAL_LOOK; // 「新しい写り」は 2026-12-24 に選択肢から外した。前に選んであった端末は「前の写り」で開く（式は残してあり、確かめの道具は setFilmLook("new") で使える）
 } catch {}
-export const filmLook = () => (PALE_LOOK ? "pale" : REAL_LOOK ? "real" : OLD_LOOK ? "old" : "new");
+export const filmLook = () => (ANO_LOOK ? "ano" : PALE_LOOK ? "pale" : REAL_LOOK ? "real" : OLD_LOOK ? "old" : "new");
 // 逆算の写りの流れ（撮影の記録・明るい所の拾い直し・距離）が要る写りか（本物寄せと、それを土台にする色うすめ）
 export const usesReal = () => REAL_LOOK || PALE_LOOK;
 export function setFilmLook(v) {
+  ANO_LOOK = v === "ano";
   PALE_LOOK = v === "pale";
   REAL_LOOK = v === "real";
   OLD_LOOK = v !== "new" && !REAL_LOOK;
