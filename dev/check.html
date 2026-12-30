@@ -30,6 +30,7 @@
       delete ANO.TUNE.plus;
       if (m.plus) ANO.TUNE.plus = m.plus;
       e.anoCache = null;
+      UT.setFadeLevel(m.fadeLevel || 3); // 確かめ用: 色あせの強さの目盛り（"fadeLevel": 1〜5）
       UT.setFilmLook(m.look || "new"); // 確かめでは、指定が無ければ新しい写り（"look":"old" で前の写り）
       // 確かめ用: 写ルンですの決まり（UT.P）の値を、描き方ごとに差し替える
       if (!window.__P0) window.__P0 = { ...UT.P };

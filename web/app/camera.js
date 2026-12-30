@@ -203,8 +203,11 @@ export class Camera {
     el.replaceChildren(
       h("div", { class: "cam-phead" }, kind(!this.film, "Sunglasses", () => this.setFilm(false)), kind(this.film, "写ルンです", () => this.setFilm(true)),
         h("button", { class: "cam-done", onClick: () => this.toggleLooks(false) }, "完了")),
-      this.film ? h("div", {}, h("p", { class: "cam-looks-note" }, "写りは下から選べます。あの頃は 11 月に作った頃の写り、あの頃＋はその写りのまま暗く沈むのと赤く潰れるのを直した物、本物寄せは本物の写真から割り出した写り、色うすめは明るく色が抜けた写りです。"),
-        h("div", { class: "cam-phead cam-film-look" }, kind(UT.filmLook() === "ano2", "あの頃＋", () => { UT.setFilmLook("ano2"); this.toggleLooks(true); }), kind(UT.filmLook() === "ano", "あの頃", () => { UT.setFilmLook("ano"); this.toggleLooks(true); }), kind(UT.filmLook() === "old", "前の写り", () => { UT.setFilmLook("old"); this.toggleLooks(true); }), kind(UT.filmLook() === "real", "本物寄せ", () => { UT.setFilmLook("real"); this.toggleLooks(true); }), kind(UT.filmLook() === "pale", "色うすめ", () => { UT.setFilmLook("pale"); this.toggleLooks(true); })))
+      this.film ? h("div", {}, // 色あせを選んでいる間は、説明を 1 行にして、下に強さの目盛りの行を出す（枠の高さを変えない。伸びるとシャッターに隠れる）
+        h("p", { class: "cam-looks-note" }, UT.filmLook() === "ase" ? "年月であせたプリントの写りです。" : "写りは下から選べます。あの頃は 11 月に作った頃の写り、あの頃＋はその写りのまま暗く沈むのと赤く潰れるのを直した物、本物寄せは本物の写真から割り出した写り、色うすめは明るく色が抜けた写りです。"),
+        h("div", { class: "cam-phead cam-film-look" }, kind(UT.filmLook() === "ano2", "あの頃＋", () => { UT.setFilmLook("ano2"); this.toggleLooks(true); }), kind(UT.filmLook() === "ano", "あの頃", () => { UT.setFilmLook("ano"); this.toggleLooks(true); }), kind(UT.filmLook() === "ase", "色あせ", () => { UT.setFilmLook("ase"); this.toggleLooks(true); }), kind(UT.filmLook() === "old", "前の写り", () => { UT.setFilmLook("old"); this.toggleLooks(true); }), kind(UT.filmLook() === "real", "本物寄せ", () => { UT.setFilmLook("real"); this.toggleLooks(true); }), kind(UT.filmLook() === "pale", "色うすめ", () => { UT.setFilmLook("pale"); this.toggleLooks(true); })),
+        // 色あせの強さ（2026-12-30）: 目盛り 1〜5（3 が基準）。色あせを選んでいる時だけ出す
+        UT.filmLook() === "ase" ? h("div", { class: "cam-phead cam-film-look cam-fade-level" }, h("span", { class: "cam-fade-k" }, "あせ具合"), ...[1, 2, 3, 4, 5].map((n) => kind(UT.fadeLevel() === n, String(n), () => { UT.setFadeLevel(n); this.toggleLooks(true); }))) : null)
         : h("div", { class: "cam-look-row" },
           tile("cinema", this.cinema, () => this.setLook(!this.cinema, SOLO_CORES.includes(this.sun) ? null : this.sun)),
           // 足す Aftersun と、単独の Warm。選んでいる物をもう一度たたくと外れる

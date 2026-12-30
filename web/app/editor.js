@@ -4,7 +4,7 @@
 import { defaultParams, lookParams, lookState, sunCoreOf, sunGainOf, SOLO_CORES, SUN_CORES } from "../engine/engine.js";
 import { readDepth } from "../engine/depth.js";
 import { shotInfo } from "../engine/exif.js";
-import { UTSURUN_CORE, filmLook, setFilmLook, usesReal } from "../engine/utsurun.js";
+import { UTSURUN_CORE, fadeLevel, filmLook, setFadeLevel, setFilmLook, usesReal } from "../engine/utsurun.js";
 import { keepDepth } from "./depth-memo.js";
 import * as bridge from "./bridge.js";
 import { cropForAspect, panCrop, rotateCrop, zoomCrop } from "./crop.js";
@@ -733,6 +733,14 @@ export class Editor {
       this.engine.requestRender();
       redraw();
     };
+    // 色あせの強さ（2026-12-30）: 目盛り 1〜5。写りと同じく、どの写真にも同じ選びが効く
+    const setLevel = (n) => {
+      if (fadeLevel() === n) return;
+      setFadeLevel(n);
+      bridge.haptic("tick");
+      this.engine.requestRender();
+      redraw();
+    };
     const line = (name, ...kids) => h("div", { class: "ed-row" }, h("span", { class: "ed-row-k" }, name), ...kids);
     const clip = pref("clipboard");
     const tail = [
@@ -742,7 +750,8 @@ export class Editor {
       // 2026-12-25 色うすめ（色が薄く写った時の写ルンです）を足した。前の写り・本物寄せは、そのまま選べる
       // 2026-12-27 あの頃（2026-11-15 夜の版の写り。engine/uts-ano.js）を足して、既定にした
       // 2026-12-28 あの頃＋（あの頃の味のまま、窓や空で手前が黒く沈む・電球色の強い店で赤く潰れる、だけを直した物）を足した。あの頃は、そのまま選べる。5 つになったので横に送れる並びにした
-      ...(st.film ? [line(L("Film look", "写り"), this.words([["あの頃＋", filmLook() === "ano2", () => setLook("ano2")], ["あの頃", filmLook() === "ano", () => setLook("ano")], ["前の写り", filmLook() === "old", () => setLook("old")], ["本物寄せ", filmLook() === "real", () => setLook("real")], ["色うすめ", filmLook() === "pale", () => setLook("pale")]], "is-fit"))] : []),
+      ...(st.film ? [line(L("Film look", "写り"), this.words([["あの頃＋", filmLook() === "ano2", () => setLook("ano2")], ["あの頃", filmLook() === "ano", () => setLook("ano")], ["色あせ", filmLook() === "ase", () => setLook("ase")], ["前の写り", filmLook() === "old", () => setLook("old")], ["本物寄せ", filmLook() === "real", () => setLook("real")], ["色うすめ", filmLook() === "pale", () => setLook("pale")]], "is-fit"))] : []),
+      ...(st.film && filmLook() === "ase" ? [line(L("Fade", "あせ具合"), this.words([1, 2, 3, 4, 5].map((n) => [String(n), fadeLevel() === n, () => setLevel(n)])))] : []),
       line(L("Edits", "設定"), this.words([
         [L("Copy", "コピー"), false, () => {
           const { crop, focus, flash, ...rest } = clone(this.params); // ピントの位置と、撮った時の印（フラッシュ）は写真ごとなので、切り抜きと同じく持ち出さない
@@ -768,7 +777,7 @@ export class Editor {
         h("span", { class: "ed-row-k" }, L("Delete this photo", "この写真を削除")), h("small", {}, "元の RAW を消します。元に戻せません")),
       h("p", { class: "ed-shot num" }, this.shot || ""),
     ];
-    if (st.film) return [h("p", { class: "note ed-film-note" }, filmLook() === "ano2" ? "写ルンですで現像しています。あの頃の写りのまま、窓や空のある写真で手前が黒く沈むのと、電球色の強い店で赤く潰れるのを直しています。" : filmLook() === "ano" ? "写ルンですで現像しています。11 月に作った頃の写りです。フィルムと写真屋の処理で描きます。" : filmLook() === "pale" ? "写ルンですで現像しています。色が薄く写った時の写ルンですの写りです。本物寄せを土台に、前の写りの色をのせて、明るく抜いています。" : filmLook() === "real" ? "写ルンですで現像しています。本物の写ルンですの写真から、色と明るさの決まりを割り出して描いています。" : "写ルンですで現像しています。フィルムと写真屋の処理で描きます。明るい外は、撮った時の光の量のまま写ります。暗い所は、写る明るさまで持ち上げます。"), ...tail];
+    if (st.film) return [h("p", { class: "note ed-film-note" }, filmLook() === "ase" ? "写ルンですで現像しています。年月で色あせたプリントの写りです。薄い所ほど色が抜けて紙の白まで飛び、濃い影は青紫で残ります。あせ具合は 1〜5 で選べます（3 が基準）。" : filmLook() === "ano2" ? "写ルンですで現像しています。あの頃の写りのまま、窓や空のある写真で手前が黒く沈むのと、電球色の強い店で赤く潰れるのを直しています。" : filmLook() === "ano" ? "写ルンですで現像しています。11 月に作った頃の写りです。フィルムと写真屋の処理で描きます。" : filmLook() === "pale" ? "写ルンですで現像しています。色が薄く写った時の写ルンですの写りです。本物寄せを土台に、前の写りの色をのせて、明るく抜いています。" : filmLook() === "real" ? "写ルンですで現像しています。本物の写ルンですの写真から、色と明るさの決まりを割り出して描いています。" : "写ルンですで現像しています。フィルムと写真屋の処理で描きます。明るい外は、撮った時の光の量のまま写ります。暗い所は、写る明るさまで持ち上げます。"), ...tail];
     // 前に直した写真が、一覧から外したルック（Nostalgia など）のままなら、その札も出す（選び直すまでそのまま使える）
     const listed = [...SUN_CORES, ...SOLO_CORES];
     const ids = [...listed, ...(st.sun && !listed.includes(st.sun) ? [st.sun] : [])];

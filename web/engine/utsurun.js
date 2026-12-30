@@ -132,7 +132,8 @@ export const P_PALE_FLASH = { fin: [-0.2, -1.5, -2.02, -3.24, 3.35, -2.46, 1.135
 //   あの頃の式は別の部品で描くので、ここの式は通らない（OLD_LOOK は、いままでどおり立てたままにする）
 // 2026-12-28 "ano2" = あの頃＋（あの頃の式に、崩れる場面だけの直しを足した物。uts-ano.js の PLUS）。あの頃（"ano"）は、そのまま選べる。
 //   あの頃を選んであった端末は、1 回だけ「あの頃＋」に切り替える（印は sg:filmLookAno2。そのあと選び直した物は、そのまま）。ほかの写りを選んであった端末は変えない
-let OLD_LOOK = false, REAL_LOOK = false, PALE_LOOK = false, ANO_LOOK = false, ANO2_LOOK = false;
+// 2026-12-30 "ase" = 色あせ（あの頃＋の描き方を土台に、年月であせたプリントの色をのせる。uts-ano.js の ASE）。選んだ時だけ動く
+let OLD_LOOK = false, REAL_LOOK = false, PALE_LOOK = false, ANO_LOOK = false, ANO2_LOOK = false, ASE_LOOK = false;
 try {
   let v = JSON.parse(localStorage.getItem("sg:filmLook"));
   if (localStorage.getItem("sg:filmLookAno") !== "1") {
@@ -148,23 +149,36 @@ try {
     localStorage.setItem("sg:filmLookAno2", "1");
   }
   ANO2_LOOK = v === "ano2";
-  ANO_LOOK = v === "ano" || ANO2_LOOK;
+  ASE_LOOK = v === "ase";
+  ANO_LOOK = v === "ano" || ANO2_LOOK || ASE_LOOK;
   REAL_LOOK = v === "real";
   PALE_LOOK = v === "pale";
   OLD_LOOK = !REAL_LOOK; // 「新しい写り」は 2026-12-24 に選択肢から外した。前に選んであった端末は「前の写り」で開く（式は残してあり、確かめの道具は setFilmLook("new") で使える）
 } catch {}
-export const filmLook = () => (ANO2_LOOK ? "ano2" : ANO_LOOK ? "ano" : PALE_LOOK ? "pale" : REAL_LOOK ? "real" : OLD_LOOK ? "old" : "new");
-// あの頃の式（uts-ano.js）で描く写りか（あの頃・あの頃＋）
+export const filmLook = () => (ASE_LOOK ? "ase" : ANO2_LOOK ? "ano2" : ANO_LOOK ? "ano" : PALE_LOOK ? "pale" : REAL_LOOK ? "real" : OLD_LOOK ? "old" : "new");
+// あの頃の式（uts-ano.js）で描く写りか（あの頃・あの頃＋・色あせ）
 export const anoLook = () => ANO_LOOK;
 // 逆算の写りの流れ（撮影の記録・明るい所の拾い直し・距離）が要る写りか（本物寄せと、それを土台にする色うすめ）
 export const usesReal = () => REAL_LOOK || PALE_LOOK;
 export function setFilmLook(v) {
   ANO2_LOOK = v === "ano2";
-  ANO_LOOK = v === "ano" || ANO2_LOOK;
+  ASE_LOOK = v === "ase";
+  ANO_LOOK = v === "ano" || ANO2_LOOK || ASE_LOOK;
   PALE_LOOK = v === "pale";
   REAL_LOOK = v === "real";
   OLD_LOOK = v !== "new" && !REAL_LOOK;
   try { localStorage.setItem("sg:filmLook", JSON.stringify(filmLook())); } catch {}
+}
+// 色あせの強さ（2026-12-30）: 目盛り 1〜5（3 が基準。数が大きいほど白く飛び、色が抜ける）。どの写真にも同じ選びが効く
+let FADE_LEVEL = 3;
+try {
+  const n = Math.round(JSON.parse(localStorage.getItem("sg:fadeLevel")));
+  if (n >= 1 && n <= 5) FADE_LEVEL = n;
+} catch {}
+export const fadeLevel = () => FADE_LEVEL;
+export function setFadeLevel(n) {
+  FADE_LEVEL = Math.min(5, Math.max(1, Math.round(n) || 3));
+  try { localStorage.setItem("sg:fadeLevel", JSON.stringify(FADE_LEVEL)); } catch {}
 }
 export const TUNE = {};
 // 2026-12-16 フラッシュの白い板: 緑が上限に届いた所の光を、赤・青に残った陰影から見積もって戻す（地図は wasm/raw.cpp の makeOverMap）。

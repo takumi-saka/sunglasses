@@ -5,7 +5,7 @@ import { deleteEdit, editedKeys, getEdit } from "./store.js";
 import { h, toast } from "./ui.js";
 import { mergeParams } from "./editor.js";
 import { L, LANG } from "./knobs.js";
-import { UTSURUN_CORE, filmLook, usesReal } from "../engine/utsurun.js";
+import { UTSURUN_CORE, fadeLevel, filmLook, usesReal } from "../engine/utsurun.js";
 
 const THUMB_CACHE = "sg-thumbs-v2"; // v2: RAW から作る形に変えた（2026-11-05）
 const LONG_PRESS_MS = 400; // Android の長押しの標準（ViewConfiguration.getLongPressTimeout の既定）
@@ -305,6 +305,7 @@ export class Library {
     // 2026-12-25「色うすめ」も同じ（名前は :pale・:paled で分ける）
     const depth = look.core === UTSURUN_CORE && usesReal() ? await recallDepth(key) : null;
     if (look.core === UTSURUN_CORE && usesReal()) ck += `:${filmLook()}${depth ? "d" : ""}`;
+    if (look.core === UTSURUN_CORE && filmLook() === "ase") ck += `:ase${fadeLevel()}`; // 2026-12-30 色あせも分ける（強さの目盛りごと）
     if (look.core === UTSURUN_CORE && filmLook() === "ano2") ck += ":ano2"; // 2026-12-28 あの頃＋も分ける
     if (look.core === UTSURUN_CORE && filmLook() === "ano") ck += ":ano"; // 2026-12-27 あの頃の写りも、前に作った小さな画と分ける
     if (this.urls.has(ck)) return this.urls.get(ck);

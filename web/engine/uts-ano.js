@@ -447,6 +447,24 @@ void main() {
   o = vec4(clamp(c + uAmt * (c - texture(uBlur, vUv).rgb), 0.0, 1.0), 1.0);
 }`);
 
+// 色あせ（2026-12-30）: 焼き上がったプリントが年月であせた色。染料が抜ける形で描く（値はお手本 1 枚から決める。何枚かを平均しない）
+//   1) 色の濃さを uSat 倍（光の量で。明るさはそのまま）  2) 濃度 D から、薄い所ほど大きく抜く D2 = D - uD * (1 - exp(-D / uD0))  3) 紙の色 uHi を掛ける
+//   薄い所は紙の白（クリーム色）まで飛び、濃い影は青紫で残る。作り直す時は _work/色あせ_20261228/fit_nukeru.py
+export const FS_UTS_FADE = fs(`
+uniform sampler2D uRgb;
+uniform float uSat; // 色の濃さ（1 でそのまま）
+uniform vec3 uD;    // 染料が抜ける量（濃度）
+uniform vec3 uD0;   // 抜け方の曲がり
+uniform vec3 uHi;   // 紙の色（光の量）
+void main() {
+  vec3 c = s2l(clamp(texture(uRgb, vUv).rgb, 0.0, 1.0));
+  float y = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  c = clamp(vec3(y) + uSat * (c - vec3(y)), 1e-4, 1.0);
+  vec3 D = -log(c) / 2.302585093;
+  vec3 D2 = D - uD * (1.0 - exp(-D / uD0));
+  o = vec4(l2s(clamp(uHi * exp(-2.302585093 * D2), 0.0, 1.0)), 1.0);
+}`);
+
 // ---------- ここから、あの頃の engine.js の描く順（this を eng に替えただけ）----------
 // 安定版のシェーダー: 上の「あの頃」の文を、書き替える所だけ差し替えて作る（上の文そのものには触らない。差し替える所が見つからなければ止まる）
 const patch = (src, list) => list.reduce((s, [from, to]) => {
@@ -507,7 +525,7 @@ void main() {`],
   }
   if (uFinOn == 1) R = finishColor(R);`],
 ]));
-export const PROGRAMS = { anoExpose: FS_UTS_EXPOSE, anoNr: FS_UTS_NR, anoNoise4: FS_NOISE4, anoFilm: FS_UTS_FILM, anoSharp: FS_UTS_SHARP, anoExposeP: FS_PLUS_EXPOSE, anoFilmP: FS_PLUS_FILM };
+export const PROGRAMS = { anoExpose: FS_UTS_EXPOSE, anoNr: FS_UTS_NR, anoNoise4: FS_NOISE4, anoFilm: FS_UTS_FILM, anoSharp: FS_UTS_SHARP, anoExposeP: FS_PLUS_EXPOSE, anoFilmP: FS_PLUS_FILM, anoFade: FS_UTS_FADE };
 
 // ---------- 安定版「あの頃＋」（2026-12-28）。MODE.stable（写りの選びが "ano2"）の時だけ動く。「あの頃」（"ano"）は、上の式のまま（1 画素も変わらない）----------
 // 「あの頃」の味（白を合わせない・赤が濃く残る・影が緑に寄る・明るい所がクリーム色）はそのままに、崩れる場面だけを直す:
@@ -522,8 +540,18 @@ export const PLUS = {
     kc_over: [1.0, 0.7], kc_gate: 0.25, kc_free: 0.2, sep_cast: [1.0, 0.1, 0.1], rot_cast: [25, 0.55, 0.8], lum_spread: 0.9, cast_gate: true,
   },
 };
-export const MODE = { stable: false }; // engine.js が、描く前に写りの選びから入れる
-const plusOf = () => TUNE.plus || (MODE.stable ? PLUS : null); // TUNE.plus は確かめ用（dev/check.html）
+// ---------- 色あせ（2026-12-30。写りの選びが "ase"）。「あの頃＋」の描き方を土台に、年月であせたプリントの色をのせる ----------
+// 土台: 色のない物に足す色（fin の頭 6 個＝影の緑・明るい所のクリーム色）は足さない。あせた色は、最後の段（FS_UTS_FADE）で付ける。赤の濃さなど、ほかの仕上げはそのまま
+// fade: お手本（色あせた特急のプリント 1 枚）の、明るさごとの色に合わせた値。d = 抜ける量, D0 = 抜け方の曲がり, hi = 紙の色（光の量）
+//   steps = 強さの目盛り 1〜5 の [t（抜ける強さ。1 でお手本と同じ）, s（色の濃さ）]。選んだ目盛りは MODE.level（utsurun.js の fadeLevel）
+export const ASE = {
+  ...PLUS,
+  p: { ...PLUS.p, fin: [0, 0, 0, 0, 0, 0, ...P.fin.slice(6)] },
+  fade: { d: [0.368188, 0.40734, 1.5], D0: [0.326565, 0.395623, 1.786552], hi: [0.781294, 0.721985, 0.528896],
+    steps: [[0.6, 0.82], [0.8, 0.76], [1.0, 0.7], [1.2, 0.64], [1.4, 0.58]] },
+};
+export const MODE = { stable: false, fade: false, level: 3 }; // engine.js が、描く前に写りの選びから入れる
+const plusOf = () => TUNE.plus || (MODE.fade ? ASE : MODE.stable ? PLUS : null); // TUNE.plus は確かめ用（dev/check.html）
 // cast: 光の色の上限 [赤寄りの下限, 赤寄りの上限, 青寄りの下限, 青寄りの上限]（端末が決めた白の、緑に対する赤・青の比の自然対数）。
 //       この枠の中の光（昼の外・焼肉の部屋の明かり）は、そのまま写す。枠より強い光（居酒屋の電球など）は、枠の端の色の光として写す
 function castWhite(light, lim) {
@@ -619,6 +647,15 @@ export function anoDraw(eng, src, xf, f, VW, VH, x0, y0, bw, bh, { grain = true 
     rgb = rt();
     eng._pass("anoSharp", rgb, { uRgb: film, uBlur: bl, uAmt: Q.sharp });
     eng._release([film, bl]);
+  }
+  const S = plusOf(), fd = S && S.fade;
+  // 色あせ: 焼き上がった絵の色を、あせたプリントの色へ（輪郭強調のあと。粒もいっしょにあせる）。強さは目盛り（steps）から。確かめ用は t・s をじかに渡せる
+  const [ft, fs2] = !fd ? [0, 1] : fd.steps ? fd.steps[Math.min(fd.steps.length, Math.max(1, Math.round(MODE.level) || 3)) - 1] : [fd.t || 0, fd.s || 1];
+  if (fd && ft > 0) {
+    const o = rt();
+    eng._pass("anoFade", o, { uRgb: rgb, uSat: fs2, uD: fd.d.map((v) => v * ft), uD0: fd.D0, uHi: fd.hi.map((v) => Math.pow(v, ft)) });
+    eng._give(rgb);
+    rgb = o;
   }
   return { rgb, glow: null, bloom: 0, warm: 0, used: [rgb] };
 }
