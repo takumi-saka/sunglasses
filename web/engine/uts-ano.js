@@ -448,20 +448,25 @@ void main() {
 }`);
 
 // 色あせ（2026-12-30）: 焼き上がったプリントが年月であせた色。染料が抜ける形で描く（値はお手本 1 枚から決める。何枚かを平均しない）
-//   1) 色の濃さを uSat 倍（光の量で。明るさはそのまま）  2) 濃度 D から、薄い所ほど大きく抜く D2 = D - uD * (1 - exp(-D / uD0))  3) 紙の色 uHi を掛ける
-//   薄い所は紙の白（クリーム色）まで飛び、濃い影は青紫で残る。作り直す時は _work/色あせ_20261228/fit_nukeru.py
+//   1) 色の濃さを uSat 倍（光の量で。明るさはそのまま）
+//   2) 濃度 D から染料を抜く D2 = D - uD * (1 - exp(-D / uD0)) * (uK + (1 - uK) * exp(-D / uD1))
+//      明るい所の傾き（1 - uD / uD0）は 0 より上に保つ（白い物の陰影が残る。明るさが逆転しない）。深い影では抜ける量が uK 倍まで減る（黒が浮かない）
+//   3) 紙の色 uHi を掛ける
+//   薄い所は紙の白（クリーム色）へ寄り、濃い影は青紫で残る。作り直す時は _work/色あせ_20261228/fit_nukeru2.py
 export const FS_UTS_FADE = fs(`
 uniform sampler2D uRgb;
 uniform float uSat; // 色の濃さ（1 でそのまま）
 uniform vec3 uD;    // 染料が抜ける量（濃度）
 uniform vec3 uD0;   // 抜け方の曲がり
+uniform vec3 uK;    // 深い影で残る抜けの割合
+uniform vec3 uD1;   // 深い影へ向けて抜けが減る速さ
 uniform vec3 uHi;   // 紙の色（光の量）
 void main() {
   vec3 c = s2l(clamp(texture(uRgb, vUv).rgb, 0.0, 1.0));
   float y = dot(c, vec3(0.2126, 0.7152, 0.0722));
   c = clamp(vec3(y) + uSat * (c - vec3(y)), 1e-4, 1.0);
   vec3 D = -log(c) / 2.302585093;
-  vec3 D2 = D - uD * (1.0 - exp(-D / uD0));
+  vec3 D2 = D - uD * (1.0 - exp(-D / uD0)) * (uK + (1.0 - uK) * exp(-D / uD1));
   o = vec4(l2s(clamp(uHi * exp(-2.302585093 * D2), 0.0, 1.0)), 1.0);
 }`);
 
@@ -542,12 +547,14 @@ export const PLUS = {
 };
 // ---------- 色あせ（2026-12-30。写りの選びが "ase"）。「あの頃＋」の描き方を土台に、年月であせたプリントの色をのせる ----------
 // 土台: 色のない物に足す色（fin の頭 6 個＝影の緑・明るい所のクリーム色）は足さない。あせた色は、最後の段（FS_UTS_FADE）で付ける。赤の濃さなど、ほかの仕上げはそのまま
-// fade: お手本（色あせた特急のプリント 1 枚）の、明るさごとの色に合わせた値。d = 抜ける量, D0 = 抜け方の曲がり, hi = 紙の色（光の量）
+// fade: お手本（色あせた特急のプリント 1 枚）の、明るさごとの色に合わせた値。
+//   d = 抜ける量, D0 = 抜け方の曲がり, k = 深い影で残る抜けの割合, D1 = 深い影へ向けて抜けが減る速さ, hi = 紙の色（光の量）
+//   m = 明るい所に残す傾き（強くしても、白い物の陰影をこれだけは残す）, p = 強い側（t > 1）で、抜けが影まで広がる速さ
 //   steps = 強さの目盛り 1〜5 の [t（抜ける強さ。1 でお手本と同じ）, s（色の濃さ）]。選んだ目盛りは MODE.level（utsurun.js の fadeLevel）
 export const ASE = {
   ...PLUS,
   p: { ...PLUS.p, fin: [0, 0, 0, 0, 0, 0, ...P.fin.slice(6)] },
-  fade: { d: [0.368188, 0.40734, 1.5], D0: [0.326565, 0.395623, 1.786552], hi: [0.781294, 0.721985, 0.528896],
+  fade: { d: [3.4, 3.4, 3.257494], D0: [4, 4, 4], k: [0, 0, 0.363587], D1: [1.253445, 1.353176, 4], hi: [0.781294, 0.721985, 0.528896], m: 0.15, p: 2,
     steps: [[0.6, 0.82], [0.8, 0.76], [1.0, 0.7], [1.2, 0.64], [1.4, 0.58]] },
 };
 export const MODE = { stable: false, fade: false, level: 3 }; // engine.js が、描く前に写りの選びから入れる
@@ -652,8 +659,9 @@ export function anoDraw(eng, src, xf, f, VW, VH, x0, y0, bw, bh, { grain = true 
   // 色あせ: 焼き上がった絵の色を、あせたプリントの色へ（輪郭強調のあと。粒もいっしょにあせる）。強さは目盛り（steps）から。確かめ用は t・s をじかに渡せる
   const [ft, fs2] = !fd ? [0, 1] : fd.steps ? fd.steps[Math.min(fd.steps.length, Math.max(1, Math.round(MODE.level) || 3)) - 1] : [fd.t || 0, fd.s || 1];
   if (fd && ft > 0) {
-    const o = rt();
-    eng._pass("anoFade", o, { uRgb: rgb, uSat: fs2, uD: fd.d.map((v) => v * ft), uD0: fd.D0, uHi: fd.hi.map((v) => Math.pow(v, ft)) });
+    // 強くしても、明るい所の傾き m は保つ（D0 を広げる）。強い側（t > 1）は、抜けを影のほうまで広げる（D1 を伸ばす）
+    const o = rt(), d = fd.d.map((v) => v * ft), wide = Math.pow(Math.max(1, ft), fd.p || 0);
+    eng._pass("anoFade", o, { uRgb: rgb, uSat: fs2, uD: d, uD0: fd.D0.map((v, i) => Math.max(v, d[i] / (1 - (fd.m || 0)))), uK: fd.k, uD1: fd.D1.map((v) => v * wide), uHi: fd.hi.map((v) => Math.pow(v, ft)) });
     eng._give(rgb);
     rgb = o;
   }
